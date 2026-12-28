@@ -12,7 +12,13 @@ Fitur utama:
 - 10 proses paling berat
 - PIN opsional untuk mengamankan dashboard
 - Alamat PC otomatis dikirim ke bot Telegram setiap dinyalakan
-  dan setiap alamat berubah (atur di config_telegram.txt)
+  dan setiap alamat berubah (atur di config_telegram.txt);
+  sejak v1.4 pesan pertama dikirim SEGERA (tidak menunggu tunnel
+  Cloudflare siap), alamat internet menyusul begitu siap
+- Browser di PC tidak dibuka otomatis saat program dinyalakan /
+  dijalankan ulang setelah pembaruan (v1.4) - dashboard dipakai dari HP
+- cloudflared (tunnel Cloudflare) otomatis diganti versi terbaru
+  bila salinannya sudah lebih tua dari sekitar 120 hari (v1.4)
 - Pembaruan otomatis: program mengecek repo ini (version.txt)
   setiap 6 jam, lalu memperbarui dirinya sendiri
 - Analisa 24 jam: aplikasi apa yang paling memberatkan CPU & RAM

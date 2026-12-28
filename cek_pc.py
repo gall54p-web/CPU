@@ -20,6 +20,19 @@ CARA PAKAI
   Periksa pembaruan dari GitHub  : python cek_pc.py --update
   Tes kirim pesan Telegram       : python cek_pc.py --telegram-test
 
+BARU DI VERSI 1.4
+-----------------
+  - Pesan Telegram "program aktif" kini dikirim SEGERA saat program
+    dinyalakan. Dulu ia menunggu tunnel Cloudflare siap dulu (bisa
+    puluhan detik) sehingga pesan lama sampai; sekarang pesan pertama
+    berisi alamat lokal langsung meluncur, lalu alamat internet
+    dikirim menyusul begitu tunnel siap.
+  - Browser di PC TIDAK lagi dibuka otomatis saat program dinyalakan
+    atau dijalankan ulang setelah pembaruan (dashboard memang dipakai
+    dari HP/iPhone).
+  - cloudflared (tunnel Cloudflare) otomatis diganti versi terbaru
+    bila salinan di folder program sudah lebih tua dari +-120 hari.
+
 BARU DI VERSI 1.3
 -----------------
   - Analisa 24 jam: program terus mencatat beban CPU dan RAM tiap
@@ -70,7 +83,7 @@ except ImportError:
     print("    python -m pip install psutil")
     sys.exit(1)
 
-__version__ = "1.3"
+__version__ = "1.4"
 IS_WINDOWS = platform.system() == "Windows"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TUNNEL_URL_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
@@ -96,6 +109,9 @@ REPO_NAME = "CPU"
 REPO_BRANCH = "main"
 UPDATE_INTERVAL = 6 * 3600.0      # cek pembaruan tiap 6 jam
 UPDATE_DELAY = 20.0               # jeda sebelum cek pertama setelah mulai
+
+# v1.4: salinan cloudflared milik kita diganti versi terbaru bila lebih tua dari ini
+CLOUDFLARED_MAKS_UMUR = 120 * 86400.0
 ARGS_FILE = os.path.join(BASE_DIR, ".cekpc_argumen.json")
 
 # Analisa pemakaian per aplikasi: jendela 24 jam (v1.3)
@@ -267,7 +283,11 @@ def pesan_alamat(ip):
 
 
 def pesan_mulai(st, ip):
-    """Pesan pertama yang dikirim saat program dinyalakan."""
+    """Pesan pertama saat program dinyalakan.
+
+    v1.4: dikirim SEBELUM tunnel siap supaya sampai cepat - alamat
+    internet dikirim lagi lewat telegram_alamat begitu tunnel siap.
+    """
     baris = ["[CekPC] v%s aktif" % __version__]
     if st.get("hostname"):
         baris.append("PC            : %s" % st["hostname"])
@@ -276,7 +296,10 @@ def pesan_mulai(st, ip):
     baris.append("IP lokal      : " + ip)
     if ip != "127.0.0.1":
         baris.append("Satu Wi-Fi    : http://%s:%d" % (ip, PORT))
-    baris.append("Dari internet : " + (TUNNEL_URL or "belum tersedia"))
+    if TUNNEL_URL:
+        baris.append("Dari internet : " + TUNNEL_URL)
+    else:
+        baris.append("Dari internet : menyusul - dikirim lagi begitu siap")
     return "\n".join(baris)
 
 
@@ -1138,6 +1161,55 @@ def download_cloudflared():
         return None
 
 
+def segarkan_cloudflared():
+    """Ganti binary cloudflared (unduhan kita) bila sudah tua (v1.4).
+
+    cloudflared versi lama bisa lambat / gagal membuat tunnel di
+    jaringan baru. Salinan milik kita di folder program diganti versi
+    terbaru dari halaman resmi Cloudflare bila sudah lebih tua dari
+    +-120 hari; cloudflared milik winget tidak disentuh (diperbarui
+    winget sendiri). Gagal unduh bukan masalah: versi lama dipakai.
+    """
+    nama = "cloudflared.exe" if IS_WINDOWS else "cloudflared"
+    berkas = os.path.join(BASE_DIR, nama)
+    if not os.path.isfile(berkas):
+        return
+    try:
+        umur = time.time() - os.path.getmtime(berkas)
+    except OSError:
+        return
+    if umur < CLOUDFLARED_MAKS_UMUR:
+        return
+    plat = platform.system()
+    mach = platform.machine().lower()
+    if plat == "Windows" and mach in ("amd64", "x86_64"):
+        url = ("https://github.com/cloudflare/cloudflared/releases/latest/"
+               "download/cloudflared-windows-amd64.exe")
+    elif plat == "Linux" and mach in ("amd64", "x86_64", "aarch64", "arm64"):
+        url = ("https://github.com/cloudflare/cloudflared/releases/latest/"
+               "download/cloudflared-linux-"
+               + ("arm64" if "arm" in mach else "amd64"))
+    else:
+        return
+    log("[i] cloudflared sudah %d hari - mengunduh versi terbaru..."
+        % int(umur // 86400))
+    sementara = berkas + ".baru"
+    try:
+        urllib.request.urlretrieve(url, sementara)
+        if os.path.getsize(sementara) < 5 * 1024 * 1024:
+            raise ValueError("ukuran unduhan tidak wajar")
+        if plat == "Linux":
+            os.chmod(sementara, 0o755)
+        os.replace(sementara, berkas)       # gagal bila exe sedang jalan
+        log("[ok] cloudflared diperbarui ke versi terbaru.")
+    except Exception as e:
+        log("[!] Gagal menyegarkan cloudflared (%s); lanjut versi lama." % e)
+        try:
+            os.remove(sementara)
+        except OSError:
+            pass
+
+
 def start_tunnel(port):
     global TUNNEL_PROC
     exe = find_cloudflared()
@@ -1783,12 +1855,8 @@ def start_background(args):
     else:
         log("[i] Notifikasi Telegram belum aktif. Isi config_telegram.txt")
         log("    supaya alamat PC dikirim ke Telegram (lihat PANDUAN.txt).")
-    if not args.no_browser:
-        try:
-            import webbrowser
-            webbrowser.open("http://localhost:%d" % args.port)
-        except Exception:
-            pass
+    # v1.4: browser di PC tidak lagi dibuka otomatis - dashboard
+    # ditujukan dibuka dari HP/iPhone, bukan di PC sendiri.
 
 
 # ==================================================================
@@ -1816,7 +1884,8 @@ def main():
                     help="akses dari mana saja lewat tunnel Cloudflare (butuh cloudflared)")
     ap.add_argument("--pin", metavar="KODE", help="lindungi dashboard dengan PIN (opsional)")
     ap.add_argument("--no-browser", action="store_true",
-                    help="jangan buka browser otomatis di PC")
+                    help="tidak berpengaruh lagi: sejak v1.4 browser tidak "
+                         "dibuka otomatis (dipertahankan agar perintah lama tetap sah)")
     ap.add_argument("--background", action="store_true",
                     help="jalankan tanpa jendela; jendela ini boleh ditutup")
     ap.add_argument("--stop", action="store_true",
@@ -1899,7 +1968,20 @@ def main():
     log("  Analisa    : beban per aplikasi, 24 jam terakhir")
     log("=" * 60)
 
+    # v1.4: kabari Telegram SEKARANG - jangan menunggu tunnel siap
+    # (dulu pesan ini menunggu tunnel 10-25 detik dulu, jadi lama
+    # sampainya). Pesan pertama memuat alamat lokal; alamat internet
+    # dikirim menyusul oleh telegram_alamat begitu tunnel siap.
+    if TG["on"]:
+        if kirim_telegram(pesan_mulai(st, ip)):
+            log("[i] Alamat lokal terkirim ke Telegram (chat %s)." % TG["chat"])
+            TG["last_key"] = (ip, None)
+        TG["siap"] = True
+        # last_time sengaja tidak diisi: pesan alamat internet tidak
+        # perlu menunggu jeda rate-limit 30 detik.
+
     if args.internet:
+        segarkan_cloudflared()               # v1.4: ganti binary tua dulu
         tun = start_tunnel(args.port)
         if tun:
             TUNNEL_URL = tun[1]
@@ -1911,23 +1993,11 @@ def main():
         show_url("http://%s:%d" % (ip, args.port),
                  "BUKA DARI IPHONE  (Wi-Fi yang sama dengan PC)")
 
-    # v1.2: kabari Telegram bahwa program aktif + alamatnya
-    if TG["on"]:
-        if kirim_telegram(pesan_mulai(st, ip)):
-            log("[i] Alamat terkirim ke Telegram (chat %s)." % TG["chat"])
-            TG["last_key"] = (ip, TUNNEL_URL)
-        TG["siap"] = True
-        TG["last_time"] = time.time()
-
     # v1.2: periksa pembaruan dari GitHub secara berkala
     threading.Thread(target=update_loop, daemon=True).start()
 
-    if not args.no_browser:
-        try:
-            import webbrowser
-            webbrowser.open("http://localhost:%d" % args.port)
-        except Exception:
-            pass
+    # v1.4: browser di PC tidak lagi dibuka otomatis saat dinyalakan /
+    # dijalankan ulang setelah pembaruan - dashboard ini dipakai dari HP.
 
     log("")
     log("  Tekan Ctrl+C untuk berhenti.")

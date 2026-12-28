@@ -95,11 +95,11 @@ def tes_v1_2():
     assert "coba-cek.trycloudflare.com" in teks, teks
     teks2 = cek_pc.pesan_alamat("127.0.0.1")
     assert "Satu Wi-Fi" not in teks2, teks2
-    # pesan saat mulai memuat versi
+    # pesan saat mulai memuat versi (v1.4: alamat internet "menyusul")
     st = {"hostname": "PC-KU", "os": "Windows 11"}
     cek_pc.TUNNEL_URL = None
     pm = cek_pc.pesan_mulai(st, "192.168.1.5")
-    assert cek_pc.__version__ in pm and "PC-KU" in pm and "belum tersedia" in pm, pm
+    assert cek_pc.__version__ in pm and "PC-KU" in pm and "menyusul" in pm, pm
     cek_pc.PORT, cek_pc.TUNNEL_URL = port_lama, tun_lama
 
     # ---- alamat repo pembaruan ----
@@ -108,6 +108,51 @@ def tes_v1_2():
                                                or "jsdelivr" in u), u
 
     print("Cek fitur v1.2 (Telegram + pembaruan) lulus.")
+
+
+def tes_v1_4():
+    # ---- pesan mulai: internet "menyusul", bukan "belum tersedia" ----
+    port_lama, tun_lama = cek_pc.PORT, cek_pc.TUNNEL_URL
+    cek_pc.PORT, cek_pc.TUNNEL_URL = 8000, None
+    pm = cek_pc.pesan_mulai({"hostname": "PC-KU", "os": "Windows 11"}, "192.168.1.5")
+    assert "menyusul" in pm and "belum tersedia" not in pm, pm
+    cek_pc.TUNNEL_URL = "https://baru-cek.trycloudflare.com"
+    pm = cek_pc.pesan_mulai({}, "192.168.1.5")
+    assert "baru-cek.trycloudflare.com" in pm, pm
+    cek_pc.PORT, cek_pc.TUNNEL_URL = port_lama, tun_lama
+
+    # ---- telegram_alamat: kirim hanya saat alamat berubah ----
+    terkirim = []
+    asli_kirim = cek_pc.kirim_telegram
+
+    def kirim_palsu(teks):
+        terkirim.append(teks)
+        return True
+
+    cek_pc.kirim_telegram = kirim_palsu
+    tg_lama = dict(cek_pc.TG)
+    try:
+        cek_pc.TG.update({"token": "t", "chat": "1", "on": True, "siap": True,
+                          "last_key": ("192.168.1.5", None), "last_time": 0.0,
+                          "err_time": 0.0})
+        cek_pc.TUNNEL_URL = "https://baru-cek.trycloudflare.com"
+        cek_pc.telegram_alamat("192.168.1.5")   # kunci berubah -> kirim
+        assert len(terkirim) == 1 and "baru-cek" in terkirim[0], terkirim
+        cek_pc.telegram_alamat("192.168.1.5")   # kunci sama -> jangan dobel
+        assert len(terkirim) == 1, terkirim
+    finally:
+        cek_pc.kirim_telegram = asli_kirim
+        cek_pc.TG.clear()
+        cek_pc.TG.update(tg_lama)
+        cek_pc.TUNNEL_URL = tun_lama
+
+    # ---- umur maksimal cloudflared: 120 hari ----
+    assert cek_pc.CLOUDFLARED_MAKS_UMUR == 120 * 86400.0
+
+    # ---- browser tidak dibuka otomatis lagi ----
+    sumber = open(cek_pc.__file__, encoding="utf-8").read()
+    assert "webbrowser" not in sumber, "pembuka browser harus dihapus"
+    print("Cek fitur v1.4 (telegram cepat, tanpa browser otomatis) lulus.")
 
 
 def tes_v1_3():
@@ -200,6 +245,7 @@ def main():
 
     tes_v1_2()
     tes_v1_3()
+    tes_v1_4()
     print("Semua cek lulus.")
 
 

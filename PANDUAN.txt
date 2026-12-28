@@ -1,5 +1,5 @@
 ======================================================================
-  PANDUAN - CEK KONDISI PC DARI IPHONE  (versi 1.3)
+  PANDUAN - CEK KONDISI PC DARI IPHONE  (versi 1.4)
 ======================================================================
 
 APA INI?
@@ -9,6 +9,26 @@ suhu, jaringan, dan aplikasi paling berat) pada sebuah halaman
 web. Halaman itu bisa dibuka lewat Safari di iPhone, baik saat
 iPhone berada di Wi-Fi yang sama dengan PC, maupun dari mana
 saja lewat internet (mode tunnel).
+
+BARU DI VERSI 1.4
+-----------------
+1. PESAN TELEGRAM SEGERA
+   Pesan "program aktif" kini dikirim begitu program dinyalakan.
+   Dulu ia menunggu tunnel Cloudflare siap dulu (bisa puluhan
+   detik) sehingga pesan lama sampai di HP. Sekarang pesan
+   pertama berisi alamat lokal terkirim langsung; alamat internet
+   menyusul begitu tunnel siap (pesan kedua).
+
+2. TANPA BROWSER OTOMATIS
+   Browser di PC tidak lagi dibuka otomatis saat program
+   dinyalakan atau dijalankan ulang setelah pembaruan. Dashboard
+   ini memang dipakai dari HP/iPhone, bukan dari PC sendiri.
+
+3. CLOUDFLARED OTOMATIS DISEGARKAN
+   cloudflared (program tunnel Cloudflare) yang tersimpan di
+   folder program diganti versi terbaru otomatis bila sudah
+   lebih tua dari sekitar 120 hari, supaya tunnel tetap cepat
+   dan stabil dibuat.
 
 BARU DI VERSI 1.3
 -----------------
@@ -104,6 +124,10 @@ Anda setiap kali:
   - program dinyalakan
   - IP lokal berubah (misal pindah Wi-Fi / router restart)
   - alamat internet berubah (tunnel dibuat ulang)
+
+Sejak v1.4, saat program dinyalakan pesan pertama (berisi alamat
+lokal) dikirim SEKETIKA tanpa menunggu tunnel siap; alamat
+internet dikirim menyusul sebagai pesan kedua begitu tunnel siap.
 
 Pengaturannya ada di file config_telegram.txt di folder program:
 
