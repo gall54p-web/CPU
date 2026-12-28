@@ -63,7 +63,7 @@ MULAI_CEK_PC.bat menyiapkan semuanya otomatis (butuh internet):
 
 Jika muncul "Windows Security Alert / Windows Firewall" untuk
 Python: pilih Izinkan (Allow) pada jaringan Private kalau Anda ingin
-membuka lewat Wi-Fi lokal. Mode internet tidak butuhkannya.
+membuka lewat Wi-Fi lokal. Mode internet tidak membutuhkannya.
 
 
 LATAR BELAKANG
