@@ -1,5 +1,5 @@
 ======================================================================
-  PANDUAN - CEK KONDISI PC DARI IPHONE  (versi 1.2)
+  PANDUAN - CEK KONDISI PC DARI IPHONE  (versi 1.3)
 ======================================================================
 
 APA INI?
@@ -9,6 +9,14 @@ suhu, jaringan, dan aplikasi paling berat) pada sebuah halaman
 web. Halaman itu bisa dibuka lewat Safari di iPhone, baik saat
 iPhone berada di Wi-Fi yang sama dengan PC, maupun dari mana
 saja lewat internet (mode tunnel).
+
+BARU DI VERSI 1.3
+-----------------
+1. ANALISA 24 JAM
+   Program terus mencatat beban CPU dan RAM tiap aplikasi selama
+   24 jam terakhir. Hasilnya tampil di dashboard (bagian "Analisa
+   24 Jam"), tersimpan di laporan_24jam.txt, dan ringkasannya
+   dikirim ke Telegram sekali sehari (setelah jam 20:00).
 
 BARU DI VERSI 1.2
 -----------------
@@ -55,7 +63,7 @@ MULAI_CEK_PC.bat menyiapkan semuanya otomatis (butuh internet):
 
 Jika muncul "Windows Security Alert / Windows Firewall" untuk
 Python: pilih Izinkan (Allow) pada jaringan Private kalau Anda ingin
-membuka lewat Wi-Fi lokal. Mode internet tidak membutuhkannya.
+membuka lewat Wi-Fi lokal. Mode internet tidak butuhkannya.
 
 
 LATAR BELAKANG
@@ -152,6 +160,34 @@ cek_pc.py dan version.txt di repo. Semua PC yang memakai program
 ini akan memperbarui dirinya sendiri dalam 6 jam berikutnya.
 
 
+ANALISA 24 JAM (v1.3)
+---------------------
+Program mencatat beban CPU dan RAM setiap aplikasi sepanjang waktu,
+lalu merangkum 24 jam terakhir. Hasilnya ada di tiga tempat:
+
+  1. Dashboard         : bagian "Analisa 24 Jam" (diperbarui tiap
+                         1 menit)
+  2. laporan_24jam.txt : file di folder program (diperbarui tiap
+                         5 menit)
+  3. Telegram          : ringkasan harian otomatis, dikirim sekali
+                         sehari setelah jam 20:00. Bila PC mati pada
+                         jam itu, laporan dikirim begitu program
+                         dinyalakan lagi.
+
+Untuk tiap aplikasi ditampilkan:
+  - rata-rata beban CPU selama aplikasi itu berjalan (mis. rata 12%)
+  - beban puncaknya (mis. puncak 45%) dan berapa jam ia tercatat
+  - rata-rata dan puncak pemakaian RAM (mis. rata 1.4 GB)
+
+Catatan:
+  - Data mentah disimpan di analisa_proses.json; file itu aman
+    dihapus bila ingin mengulang pengumpulan dari nol.
+  - Data tidak hilang saat program di-restart, PC dimatikan,
+    ataupun saat pembaruan otomatis dipasang.
+  - Analisa makin lengkap makin lama program berjalan; maksimalnya
+    mencakup 24 jam ke belakang.
+
+
 DUA MODE
 --------
 1. MODE INTERNET (default dari MULAI_CEK_PC.bat)
@@ -174,6 +210,8 @@ INFO YANG DITAMPILKAN
                unggah real-time
 - Grafik     : tren CPU dan RAM 60 menit terakhir
 - Proses     : 10 aplikasi/proses paling berat saat ini
+- Analisa 24 jam: aplikasi paling memberatkan CPU & RAM
+                   sepanjang hari (rata-rata dan puncak)
 
 
 CATATAN SUHU
@@ -244,6 +282,11 @@ MASALAH UMUM
       pesannya yang tidak terkirim (dicoba lagi otomatis).
     - Sudah pernah tekan START / kirim pesan ke bot Anda? Bot
       tidak bisa mengirim bila Anda belum pernah memulai chat.
+
+[X] Analisa 24 jam kosong
+    Analisa mulai terisi beberapa menit setelah program berjalan.
+    Data 24 jam penuh tercapai bila program/PC menyala cukup lama;
+    selama itu, ringkasan memakai data yang sudah terkumpul.
 
 [X] Pembaruan otomatis gagal
     - Butuh internet aktif; program mencoba lagi 6 jam kemudian.
