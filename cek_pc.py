@@ -1603,7 +1603,7 @@ def _pin_cookie_value():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "CekPC/" + __version__"
+    server_version = "CekPC/" + __version__
 
     def _send(self, code, body, ctype="text/html; charset=utf-8", extra=None):
         data = body.encode("utf-8") if isinstance(body, str) else body
