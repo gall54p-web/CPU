@@ -15,6 +15,8 @@ Fitur utama:
   dan setiap alamat berubah (atur di config_telegram.txt)
 - Pembaruan otomatis: program mengecek repo ini (version.txt)
   setiap 6 jam, lalu memperbarui dirinya sendiri
+- Analisa 24 jam: aplikasi apa yang paling memberatkan CPU & RAM
+  (dashboard, laporan_24jam.txt, ringkasan harian ke Telegram)
 
 ## Cara pakai (Windows)
 1. Ekstrak semua file ke satu folder, misal C:\CekPC\
@@ -37,6 +39,8 @@ memperbarui dirinya sendiri dalam 6 jam berikutnya.
 - `MULAI_CEK_PC.bat`     : menjalankan (Windows)
 - `STOP_CEK_PC.bat`      : menghentikan (Windows)
 - `test_cek_pc.py`       : pengecekan otomatis (opsional)
+- `laporan_24jam.txt`    : laporan analisa harian (dibuat otomatis
+  saat program berjalan)
 
 `config_telegram.txt` (pengaturan notifikasi Telegram) dibuat
 otomatis saat pertama kali dijalankan. Isi token & chat_id milik

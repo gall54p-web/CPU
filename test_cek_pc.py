@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -109,6 +110,37 @@ def tes_v1_2():
     print("Cek fitur v1.2 (Telegram + pembaruan) lulus.")
 
 
+def tes_v1_3():
+    # ---- analisa 24 jam: pencatatan & ringkasan ----
+    data = cek_pc.analisa_baru()
+    assert data["bucket"] == {} and data["lapor_hari"] == ""
+    now = 999997200                      # jam genap (habis dibagi 3600)
+    assert now % 3600 == 0
+    cek_pc.analisa_catat(data, {"game.exe": {"cpu": 50.0, "mem": 4 * 1024 ** 3},
+                                "chrome.exe": {"cpu": 10.0, "mem": 2 * 1024 ** 3}}, now + 60)
+    cek_pc.analisa_catat(data, {"chrome.exe": {"cpu": 30.0, "mem": 2 * 1024 ** 3}}, now + 120)
+    cek_pc.analisa_catat(data, {"chrome.exe": {"cpu": 20.0, "mem": 3 * 1024 ** 3}}, now + 3700)
+    r = cek_pc.analisa_ringkas(data, now + 7200)
+    assert r["jam"] == 2, r
+    assert r["cpu"][0]["name"] == "game.exe" and r["cpu"][0]["avg"] == 50.0, r["cpu"]
+    krom = [x for x in r["cpu"] if x["name"] == "chrome.exe"][0]
+    assert abs(krom["avg"] - 20.0) < 0.1 and krom["puncak"] == 30.0, krom
+    assert krom["aktif"] == 2 and r["cpu"][0]["aktif"] == 1
+    mem = [x for x in r["ram"] if x["name"] == "chrome.exe"][0]
+    assert abs(mem["avg"] - (7 / 3.0) * 1024 ** 3) < 1024 ** 2, mem
+    # bucket lebih tua dari 24 jam dibuang
+    cek_pc.analisa_bersihkan(data, now + 30 * 3600)
+    assert data["bucket"] == {}
+    # teks laporan memuat nama aplikasi & ukuran terformat
+    teks = cek_pc.analisa_teks(r, "PC-KU")
+    assert "game.exe" in teks and "chrome.exe" in teks and "PC-KU" in teks, teks
+    assert "GB" in teks, teks
+    # fmt_size
+    assert cek_pc.fmt_size(500) == "500 B" and cek_pc.fmt_size(1536) == "1.5 KB"
+    assert cek_pc.fmt_size(2 * 1024 ** 3) == "2.0 GB"
+    print("Cek fitur v1.3 (analisa 24 jam) lulus.")
+
+
 def main():
     assert cek_pc.suhu_dari_lhm(DATA) == HARAPAN, cek_pc.suhu_dari_lhm(DATA)
 
@@ -116,6 +148,8 @@ def main():
         cek_pc.LHM_CONFIG = os.path.join(tmp, "LibreHardwareMonitor.config")
         cek_pc.ADDR_FILE = os.path.join(tmp, "alamat_ip.txt")
         cek_pc.QR_FILE = os.path.join(tmp, "qr.png")
+        cek_pc.ANALISA_FILE = os.path.join(tmp, "analisa_proses.json")
+        cek_pc.LAPORAN_FILE = os.path.join(tmp, "laporan_24jam.txt")
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), LHMPalsu)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -153,7 +187,19 @@ def main():
             assert (ip if ip != "127.0.0.1" else "tidak terhubung") in teks, teks
             assert monitor.ip == ip
 
+        # v1.3: analisa tersimpan ke file dan bisa dimuat kembali
+        cek_pc.analisa_catat(monitor.analisa,
+                             {"tes.exe": {"cpu": 5.0, "mem": 123456}}, time.time())
+        monitor.simpan_analisa()
+        assert os.path.isfile(cek_pc.ANALISA_FILE)
+        assert os.path.isfile(cek_pc.LAPORAN_FILE)
+        with open(cek_pc.LAPORAN_FILE, encoding="utf-8") as f:
+            assert "tes.exe" in f.read()
+        muat = cek_pc.analisa_buka()
+        assert any("tes.exe" in b for b in muat["bucket"].values()), muat
+
     tes_v1_2()
+    tes_v1_3()
     print("Semua cek lulus.")
 
 

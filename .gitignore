@@ -11,4 +11,6 @@ LibreHardwareMonitor/
 LibreHardwareMonitor.zip
 cloudflared
 cloudflared.exe
+analisa_proses.json
+laporan_24jam.txt
 __pycache__/
