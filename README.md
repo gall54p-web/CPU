@@ -1,0 +1,50 @@
+# CPU - Cek Kondisi PC
+
+Program kecil untuk memantau kondisi PC (CPU, RAM, disk, suhu,
+jaringan, proses terberat) langsung dari browser HP/iPhone -
+lewat Wi-Fi lokal maupun dari mana saja lewat internet
+(tunnel Cloudflare gratis).
+
+Fitur utama:
+- Dashboard web ringan, tampilan disesuaikan untuk layar HP
+- CPU (total + per kernel), RAM, disk, suhu CPU/GPU/SSD, jaringan
+- Grafik tren CPU & RAM 60 menit terakhir
+- 10 proses paling berat
+- PIN opsional untuk mengamankan dashboard
+- Alamat PC otomatis dikirim ke bot Telegram setiap dinyalakan
+  dan setiap alamat berubah (atur di config_telegram.txt)
+- Pembaruan otomatis: program mengecek repo ini (version.txt)
+  setiap 6 jam, lalu memperbarui dirinya sendiri
+
+## Cara pakai (Windows)
+1. Ekstrak semua file ke satu folder, misal C:\CekPC\
+2. Klik dua kali MULAI_CEK_PC.bat
+3. Scan kode QR yang muncul dengan kamera HP
+
+Hentikan dengan STOP_CEK_PC.bat. Panduan lengkap (bahasa
+Indonesia) ada di PANDUAN.txt.
+
+## Pembaruan
+Versi terbaru selalu ada di branch `main` repo ini. Untuk
+menerbitkan versi baru: perbarui `cek_pc.py` dan naikkan angka
+di `version.txt`. Semua PC yang memakai program ini akan
+memperbarui dirinya sendiri dalam 6 jam berikutnya.
+
+## File
+- `cek_pc.py`            : program utama (Python 3.7+, butuh psutil)
+- `version.txt`          : nomor versi terbaru
+- `PANDUAN.txt`          : panduan lengkap
+- `MULAI_CEK_PC.bat`     : menjalankan (Windows)
+- `STOP_CEK_PC.bat`      : menghentikan (Windows)
+- `test_cek_pc.py`       : pengecekan otomatis (opsional)
+
+`config_telegram.txt` (pengaturan notifikasi Telegram) dibuat
+otomatis saat pertama kali dijalankan. Isi token & chat_id milik
+Anda sendiri di PC - file itu sengaja diabaikan git supaya token
+tidak pernah ikut terunggah.
+
+## Catatan privasi
+Data PC hanya mengalir lewat jalur terenkripsi Cloudflare ke
+perangkat yang membuka alamatnya. Alamat PC juga dikirim ke
+server Telegram agar bisa diteruskan ke bot Anda; data lain
+tidak pernah dikirim ke mana pun.
