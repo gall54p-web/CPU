@@ -20,6 +20,13 @@ CARA PAKAI
   Periksa pembaruan dari GitHub  : python cek_pc.py --update
   Tes kirim pesan Telegram       : python cek_pc.py --telegram-test
 
+BARU DI VERSI 1.3
+-----------------
+  - Analisa 24 jam: program terus mencatat beban CPU dan RAM tiap
+    aplikasi selama 24 jam terakhir. Hasilnya tampil di dashboard
+    (bagian "Analisa 24 Jam"), tersimpan di laporan_24jam.txt, dan
+    ringkasannya dikirim ke Telegram sekali sehari (jam 20:00).
+
 BARU DI VERSI 1.2
 -----------------
   - Alamat PC (IP lokal + alamat internet) otomatis dikirim ke bot
@@ -63,7 +70,7 @@ except ImportError:
     print("    python -m pip install psutil")
     sys.exit(1)
 
-__version__ = "1.2"
+__version__ = "1.3"
 IS_WINDOWS = platform.system() == "Windows"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TUNNEL_URL_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
@@ -90,6 +97,13 @@ REPO_BRANCH = "main"
 UPDATE_INTERVAL = 6 * 3600.0      # cek pembaruan tiap 6 jam
 UPDATE_DELAY = 20.0               # jeda sebelum cek pertama setelah mulai
 ARGS_FILE = os.path.join(BASE_DIR, ".cekpc_argumen.json")
+
+# Analisa pemakaian per aplikasi: jendela 24 jam (v1.3)
+ANALISA_FILE = os.path.join(BASE_DIR, "analisa_proses.json")
+LAPORAN_FILE = os.path.join(BASE_DIR, "laporan_24jam.txt")
+ANALISA_JENDELA = 24 * 3600.0     # data lebih tua dari ini dibuang
+ANALISA_SIMPAN = 300.0            # simpan ke file tiap 5 menit
+LAPOR_JAM = 20                    # jam kirim laporan harian ke Telegram
 
 # LibreHardwareMonitor: program gratis sumber data suhu di Windows.
 LHM_DIR = os.path.join(BASE_DIR, "LibreHardwareMonitor")
@@ -643,6 +657,120 @@ def setup_suhu():
 
 
 # ==================================================================
+#  ANALISA 24 JAM - aplikasi apa yang paling memberatkan PC
+# ==================================================================
+
+def fmt_size(b):
+    """Ukuran byte menjadi teks ringkas, mis. 1.5 KB / 2.0 GB."""
+    b = float(b or 0)
+    for satuan in ("B", "KB", "MB", "GB"):
+        if b < 1024 or satuan == "GB":
+            return ("%.0f %s" % (b, satuan)) if satuan == "B" \
+                else ("%.1f %s" % (b, satuan))
+        b /= 1024.0
+
+
+def analisa_baru():
+    """Struktur data analisa yang kosong."""
+    return {"diperbarui": 0.0, "lapor_hari": "", "bucket": {}}
+
+
+def analisa_buka():
+    """Muat analisa_proses.json; mulai dari kosong bila rusak / tidak ada."""
+    try:
+        with open(ANALISA_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("bucket"), dict):
+            data.setdefault("diperbarui", 0.0)
+            data.setdefault("lapor_hari", "")
+            return data
+    except (OSError, ValueError):
+        pass
+    return analisa_baru()
+
+
+def analisa_catat(data, agregat, now):
+    """Tambah satu sampel pemakaian (agregat per nama aplikasi)."""
+    jam = int(now // 3600)                    # satu bucket per jam
+    bucket = data["bucket"].setdefault(str(jam), {})
+    for nama, d in agregat.items():
+        cpu, mem = d["cpu"], d["mem"]
+        b = bucket.get(nama)
+        if b is None:
+            bucket[nama] = [cpu, cpu, mem, mem, 1]     # jumlah, puncak, n
+        else:
+            b[0] += cpu
+            b[1] = max(b[1], cpu)
+            b[2] += mem
+            b[3] = max(b[3], mem)
+            b[4] += 1
+    data["diperbarui"] = now
+
+
+def analisa_bersihkan(data, now):
+    """Buang bucket yang lebih tua dari jendela 24 jam."""
+    batas = int((now - ANALISA_JENDELA) // 3600)
+    for k in [k for k in data["bucket"] if int(k) < batas]:
+        del data["bucket"][k]
+
+
+def analisa_ringkas(data, now):
+    """Ringkasan 24 jam: aplikasi terberat menurut CPU dan RAM."""
+    jumlah = {}      # nama -> [cpu_jumlah, cpu_puncak, n_sampel]
+    memori = {}      # nama -> [mem_jumlah, mem_puncak]
+    aktif = {}       # nama -> berapa jam tercatat
+    for bucket in data["bucket"].values():
+        for nama, b in bucket.items():
+            t = jumlah.setdefault(nama, [0.0, 0.0, 0])
+            t[0] += b[0]; t[1] = max(t[1], b[1]); t[2] += b[4]
+            m = memori.setdefault(nama, [0.0, 0])
+            m[0] += b[2]; m[1] = max(m[1], b[3])
+            aktif[nama] = aktif.get(nama, 0) + 1
+
+    def rata_cpu(nama):
+        t = jumlah[nama]
+        return t[0] / t[2] if t[2] else 0.0
+
+    def rata_mem(nama):
+        n = jumlah[nama][2]
+        return memori[nama][0] / n if n else 0.0
+
+    cpu_top = sorted(jumlah, key=rata_cpu, reverse=True)[:10]
+    mem_top = sorted(memori, key=rata_mem, reverse=True)[:10]
+    return {
+        "jam": len(data["bucket"]),
+        "cpu": [{"name": n, "avg": round(rata_cpu(n), 1),
+                 "puncak": round(jumlah[n][1], 1), "aktif": aktif[n]}
+                for n in cpu_top],
+        "ram": [{"name": n, "avg": round(rata_mem(n)),
+                 "puncak": memori[n][1], "aktif": aktif[n]}
+                for n in mem_top],
+    }
+
+
+def analisa_teks(ringkas, hostname):
+    """Susun teks laporan 24 jam (untuk Telegram dan laporan_24jam.txt)."""
+    baris = ["[CekPC] Laporan 24 jam - %s" % (hostname or "PC"),
+             "data %d jam terakhir" % ringkas.get("jam", 0), "",
+             "Paling memberatkan CPU:"]
+    if ringkas["cpu"]:
+        for i, r in enumerate(ringkas["cpu"][:5], 1):
+            baris.append("  %d. %s - rata %s%%, puncak %s%% (%d jam aktif)"
+                         % (i, r["name"], r["avg"], r["puncak"], r["aktif"]))
+    else:
+        baris.append("  (data belum cukup)")
+    baris += ["", "Paling banyak memakai RAM:"]
+    if ringkas["ram"]:
+        for i, r in enumerate(ringkas["ram"][:5], 1):
+            baris.append("  %d. %s - rata %s, puncak %s"
+                         % (i, r["name"], fmt_size(r["avg"]),
+                            fmt_size(r["puncak"])))
+    else:
+        baris.append("  (data belum cukup)")
+    return "\n".join(baris)
+
+
+# ==================================================================
 #  MONITOR - thread pengumpul data PC
 # ==================================================================
 
@@ -667,6 +795,11 @@ class Monitor(threading.Thread):
         self._disks = []
         self._temps = []
         self._temps_note = ""
+        # v1.3: data analisa 24 jam (dimuat dari file agar tak hilang saat restart)
+        self.analisa = analisa_buka()
+        analisa_bersihkan(self.analisa, time.time())
+        self._analisa_simpan_t = time.time()
+        self._agregat_proses = {}
         self.detect_hardware()
         # priming cpu_percent agar nilai pertama tidak 0
         try:
@@ -794,7 +927,9 @@ class Monitor(threading.Thread):
 
     # ---------------------------------------------------------- proses
     def read_processes(self):
+        """Proses terberat saat ini + agregat per nama untuk analisa 24 jam."""
         rows = []
+        agregat = {}
         try:
             it = psutil.process_iter(["pid", "name"])
         except Exception:
@@ -803,14 +938,21 @@ class Monitor(threading.Thread):
             try:
                 if p.pid == 0:
                     continue
+                nama = p.info.get("name") or "?"
                 cpu = p.cpu_percent(interval=None)   # 0.0 pada pemanggilan pertama
                 mem = p.memory_info().rss
-                rows.append(((p.info.get("name") or "?"), cpu, mem))
+                rows.append((nama, cpu, mem))
+                kunci = nama.lower()
+                if "system idle process" not in kunci:    # bukan beban nyata
+                    a = agregat.setdefault(kunci, {"cpu": 0.0, "mem": 0})
+                    a["cpu"] += cpu
+                    a["mem"] += mem
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 continue
             except Exception:
                 continue
         rows.sort(key=lambda r: (r[1], r[2]), reverse=True)
+        self._agregat_proses = agregat
         return [{"name": n[:32], "cpu": round(c, 1), "mem": m} for n, c, m in rows[:10]]
 
     # ---------------------------------------------------------- alamat
@@ -871,6 +1013,11 @@ class Monitor(threading.Thread):
             "uptime": uptime,
             "processes": self.read_processes(),
         }
+        # v1.3: catat sampel ini untuk analisa 24 jam
+        analisa_catat(self.analisa, self._agregat_proses, now)
+        if now - self._analisa_simpan_t >= ANALISA_SIMPAN:
+            self._analisa_simpan_t = now
+            self.simpan_analisa()
         if now - self._last_hist >= HISTORY_INTERVAL:
             self.hist_t.append(int(now))
             self.hist_cpu.append(cpu)
@@ -888,6 +1035,7 @@ class Monitor(threading.Thread):
             try:
                 with self.lock:
                     self._tick()
+                self.laporan_harian()
             except Exception as e:
                 try:
                     log("[!] sampling error: %r" % (e,))
@@ -904,6 +1052,37 @@ class Monitor(threading.Thread):
             return {"t": list(self.hist_t),
                     "cpu": [round(x, 1) for x in self.hist_cpu],
                     "ram": [round(x, 1) for x in self.hist_ram]}
+
+    def simpan_analisa(self):
+        """Simpan data analisa ke file dan perbarui laporan_24jam.txt."""
+        analisa_bersihkan(self.analisa, time.time())
+        try:
+            with open(ANALISA_FILE, "w", encoding="utf-8") as f:
+                json.dump(self.analisa, f)
+        except OSError:
+            pass
+        try:
+            teks = analisa_teks(analisa_ringkas(self.analisa, time.time()),
+                                self.hostname)
+            with open(LAPORAN_FILE, "w", encoding="utf-8") as f:
+                f.write("Diperbarui : %s\n\n%s\n"
+                        % (time.strftime("%Y-%m-%d %H:%M"), teks))
+        except OSError:
+            pass
+
+    def laporan_harian(self):
+        """Kirim laporan 24 jam ke Telegram sekali sehari (setelah jam 20)."""
+        if not (TG["on"] and TG["siap"]):
+            return
+        kini = time.localtime()
+        hari = time.strftime("%Y-%m-%d", kini)
+        if kini.tm_hour < LAPOR_JAM or self.analisa.get("lapor_hari") == hari:
+            return
+        teks = analisa_teks(analisa_ringkas(self.analisa, time.time()),
+                            self.hostname)
+        if kirim_telegram(teks):
+            self.analisa["lapor_hari"] = hari
+            self.simpan_analisa()
 
 
 # ==================================================================
@@ -1227,6 +1406,14 @@ h1{font-size:20px;font-weight:800;letter-spacing:.2px}
   <div class="plist" id="plist"></div>
 </section>
 
+<section class="card">
+  <div class="sec"><h2>Analisa 24 Jam</h2><span class="note" id="an-sub">mengumpulkan data...</span></div>
+  <div class="sub" style="margin-bottom:6px">Terberat CPU (rata-rata saat aktif)</div>
+  <div class="plist" id="ancpu"></div>
+  <div class="sub" style="margin:10px 0 6px">Terbanyak RAM (rata-rata)</div>
+  <div class="plist" id="anram"></div>
+</section>
+
 <p class="foot">Diperbarui otomatis tiap 2 detik</p>
 
 <script>
@@ -1339,11 +1526,29 @@ function draw(){
   if(t.length===1){x.fillStyle='#26e07f';
     x.beginPath();x.arc(X(t[0]),Y(cpu[0]),2.5,0,7);x.fill();}
 }
+function fmtGB(b){b=b||0;
+  return b>=1073741824?(b/1073741824).toFixed(1)+' GB':(b/1048576).toFixed(0)+' MB';}
+function tickA(){j('/api/analisa').then(function(d){
+  if(!d||!d.jam){$('an-sub').textContent='mengumpulkan data...';return;}
+  $('an-sub').textContent='data '+d.jam+' jam terakhir';
+  var h='',i,r;
+  for(i=0;i<d.cpu.length;i++){r=d.cpu[i];
+    h+='<div class="prow"><div class="nm">'+esc(r.name)+'</div><b>'+r.avg+
+      '%</b><span>puncak '+r.puncak+'%</span></div>';}
+  $('ancpu').innerHTML=h||'<p class="hint">Belum ada data.</p>';
+  h='';
+  for(i=0;i<d.ram.length;i++){r=d.ram[i];
+    h+='<div class="prow"><div class="nm">'+esc(r.name)+'</div><b>'+fmtGB(r.avg)+
+      '</b><span>puncak '+fmtGB(r.puncak)+'</span></div>';}
+  $('anram').innerHTML=h||'<p class="hint">Belum ada data.</p>';
+}).catch(function(){});}
+
 window.addEventListener('resize',draw);
 
 setInterval(tick,2000);
 setInterval(tickH,7000);
-tick();tickH();
+setInterval(tickA,60000);
+tick();tickH();tickA();
 </script>
 </body>
 </html>
@@ -1398,7 +1603,7 @@ def _pin_cookie_value():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "CekPC/" + __version__
+    server_version = "CekPC/" + __version__"
 
     def _send(self, code, body, ctype="text/html; charset=utf-8", extra=None):
         data = body.encode("utf-8") if isinstance(body, str) else body
@@ -1447,6 +1652,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(401, '{"error":"masukkan PIN"}', "application/json; charset=utf-8")
             elif MONITOR:
                 self._send(200, json.dumps(MONITOR.snapshot()),
+                           "application/json; charset=utf-8")
+            else:
+                self._send(503, '{"error":"belum siap"}', "application/json; charset=utf-8")
+            return
+        if path == "/api/analisa":
+            if not self._ok():
+                self._send(401, '{"error":"masukkan PIN"}', "application/json; charset=utf-8")
+            elif MONITOR:
+                self._send(200, json.dumps(analisa_ringkas(MONITOR.analisa, time.time())),
                            "application/json; charset=utf-8")
             else:
                 self._send(503, '{"error":"belum siap"}', "application/json; charset=utf-8")
@@ -1682,6 +1896,7 @@ def main():
     if TG["on"]:
         log("  Telegram   : aktif (chat %s)" % TG["chat"])
     log("  Pembaruan  : otomatis dari github.com/%s/%s" % (REPO_OWNER, REPO_NAME))
+    log("  Analisa    : beban per aplikasi, 24 jam terakhir")
     log("=" * 60)
 
     if args.internet:
