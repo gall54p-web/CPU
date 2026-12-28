@@ -30,7 +30,7 @@ DATA = {"Text": "Sensor", "Children": [{"Text": "PC", "Children": [
          sensor("CPU Total", "12,0 %", "Load")),
     alat("Nuvoton", "/lpc/nct", sensor("Temperature #3", "127,0 \u00b0C"),
          sensor("Temperature #4", " \u00b0C")),
-]]}
+]}]}
 HARAPAN = [{"label": "CPU Package", "value": 62.4},
            {"label": "GPU Core", "value": 51.5},
            {"label": "Samsung SSD 970", "value": 38.0}]
