@@ -2075,7 +2075,7 @@ def main():
                     help="kirim pesan percobaan ke Telegram lalu keluar")
     ap.add_argument("--telegram-dengar", metavar="TOKEN",
                     help="tunggu pesan masuk ke bot untuk mengetahui chat_id Anda")
-    ap.add_argument("----latar", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--latar", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--menunggu-restart", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
     GH["token"] = baca_config_github().get("token", "")     # v1.5
