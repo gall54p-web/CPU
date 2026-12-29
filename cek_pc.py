@@ -4,9 +4,9 @@
 CEK KONDISI PC - pantau PC Anda dari iPhone / HP
 =================================================
 Menampilkan CPU, RAM, disk, suhu, jaringan, aplikasi paling berat,
-dan grafik 60 menit terakhir pada halaman web yang bisa dibuka
-lewat Safari iPhone, dari Wi-Fi lokal maupun dari mana saja
-lewat internet (tunnel Cloudflare).
+dan grafik CPU/RAM 24 jam terakhir (bisa diperinci 60 menit) pada
+halaman web yang bisa dibuka lewat Safari iPhone, dari Wi-Fi lokal
+maupun dari mana saja lewat internet (tunnel Cloudflare).
 
 CARA PAKAI
 ----------
@@ -21,6 +21,32 @@ CARA PAKAI
   Periksa hubungan ke repo       : python cek_pc.py --cek-github
   Tes kirim pesan Telegram       : python cek_pc.py --telegram-test
 
+BARU DI VERSI 1.7
+-----------------
+  - GRAFIK 24 JAM. Grafik CPU/RAM kini menampilkan 24 jam terakhir
+    (satu titik = rata-rata per menit). Ada tombol kecil di kotak
+    grafik untuk berganti tampilan 24 jam <-> 60 menit; pilihan
+    terakhir diingat di HP Anda.
+  - SUHU LEBIH TANGGUH DI WINDOWS 10. Penyebab suhu mati yang paling
+    umum kini ditangani sendiri oleh program: .NET Framework 4.7.2
+    (syarat LibreHardwareMonitor 0.9.6 yang belum ada di Windows 10
+    lama) diperiksa lebih dulu lengkap dengan petunjuk memasangnya;
+    LibreHardwareMonitor yang mati atau salah atur dinyalakan ulang
+    otomatis; dan kotak Suhu kini menuliskan penyebab yang
+    sebenarnya, bukan pesan umum saja.
+
+BARU DI VERSI 1.6
+-----------------
+  - PORT TIDAK LAGI MEMBUAT PROGRAM GAGAL. Dulu, bila port 8000 masih
+    dipakai (sisa proses lama / program lain), program langsung mati.
+    Sekarang: sisa Cek PC lama dihentikan dulu; bila port cuma
+    tertahan bekas koneksi lama (TIME_WAIT) tetap dipakai; bila
+    benar-benar dipakai program lain, otomatis pindah ke port bebas
+    berikutnya. Alamat terbaru selalu dikirim ke Telegram dan tertulis
+    di alamat_ip.txt.
+  - STOP dan deteksi "sudah berjalan" kini mengenali Cek PC dari
+    folder mana pun di PC itu (dulu hanya folder yang sama).
+
 BARU DI VERSI 1.5
 -----------------
   - GRAFIK CPU/RAM DIPERBAIKI. Grafik 60 menit ternyata tidak pernah
@@ -29,7 +55,7 @@ BARU DI VERSI 1.5
     salah tulis ukuran (nol). Sekarang data tersimpan dan grafik
     menggambar garis CPU & RAM seperti mestinya.
   - Grafik kini memakai waktu PC sebagai patokan sumbu waktu, jadi
-    tetap benar walaupun jam HP dan jam PC berbeda; dan bila terjadi
+    tetap benar walau jam HP dan jam PC berbeda; dan bila terjadi
     kesalahan menggambar, pesannya tampil di kotak grafik (tidak
     gagal diam-diam lagi).
   - Sumber pembaruan pindah ke repo privat gall54p-web/Qw dengan repo
@@ -103,14 +129,17 @@ except ImportError:
     print("    python -m pip install psutil")
     sys.exit(1)
 
-__version__ = "1.5"
+__version__ = "1.7"
 IS_WINDOWS = platform.system() == "Windows"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TUNNEL_URL_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
 
 SAMPLE_INTERVAL = 2.0      # detik - pembaruan statistik
-HISTORY_INTERVAL = 5.0      # detik - satu titik grafik
-HISTORY_SECONDS = 3600.0    # rentang grafik: 60 menit
+HISTORY_INTERVAL = 5.0      # detik - satu titik grafik (tampilan 60 mnt)
+HISTORY_SECONDS = 3600.0    # rentang tampilan rinci: 60 menit
+# v1.7: tampilan utama grafik = 24 jam; tiap titik = rata-rata per menit
+HISTORY24_INTERVAL = 60.0
+HISTORY24_MINUTES = 24 * 60
 DISK_INTERVAL = 5.0
 TEMP_INTERVAL = 30.0
 COOKIE_OK = "cekpc_ok"
@@ -156,6 +185,12 @@ LHM_URL = ("https://github.com/LibreHardwareMonitor/LibreHardwareMonitor"
            "/releases/download/v0.9.6/LibreHardwareMonitor.zip")
 LHM_SHA256 = "086d9f1b5a99e643edc2cfaaac16051685b551e4c5ac0b32a57c58c0e529c001"
 
+# v1.7: LHM 0.9.6 butuh .NET Framework 4.7.2 (bawaan Windows 10 1803+ /
+# Windows 11). Angka "Release" registry 461808 = 4.7.2; lebih kecil
+# berarti LHM tidak akan bisa berjalan (penyebab suhu mati yang paling
+# sering di Windows 10 yang belum pernah di-update).
+DOTNET_MIN = 461808
+
 PORT = 8000
 TUNNEL_URL = None
 PIN = None
@@ -169,6 +204,10 @@ TG = {"token": "", "chat": "", "on": False, "siap": False,
 
 # v1.5: token GitHub untuk membaca repo privat (diisi saat program mulai)
 GH = {"token": ""}
+
+# v1.7: sebab terakhir sensor suhu tidak terbaca - dipakai supaya pesan
+# di kotak Suhu menjelaskan masalah yang sebenarnya, bukan tebak-tebakan
+SUHU_SEBAB = ""
 
 
 def log(msg):
@@ -585,11 +624,24 @@ def mulai_ulang_otomatis():
     os._exit(0)
 
 
-def simpan_args():
-    """Ingat argumen awal agar instance latar belakang bisa dinyalakan ulang."""
+def simpan_args(port_berlaku=None):
+    """Ingat argumen awal agar instance latar belakang bisa dinyalakan ulang.
+
+    v1.6: bila port dipindah otomatis karena sibuk, yang disimpan adalah
+    port yang benar-benar dipakai - supaya nyalakan ulang tetap konsisten.
+    """
+    a = [x for x in sys.argv[1:] if x != "--menunggu-restart"]
+    if port_berlaku is not None:
+        for i, x in enumerate(a):
+            if x == "--port" and i + 1 < len(a):
+                a[i + 1] = str(port_berlaku)
+            elif x.startswith("--port="):
+                a[i] = "--port=" + str(port_berlaku)
+        if "--port" not in a and not any(x.startswith("--port=") for x in a):
+            a += ["--port", str(port_berlaku)]
     try:
         with open(ARGS_FILE, "w", encoding="utf-8") as f:
-            json.dump([a for a in sys.argv[1:] if a != "--menunggu-restart"], f)
+            json.dump(a, f)
     except OSError:
         pass
 
@@ -726,16 +778,24 @@ def suhu_dari_lhm(data):
 
 
 def baca_suhu_lhm():
-    """Baca suhu dari LibreHardwareMonitor di PC ini; [] jika tidak aktif."""
+    """Baca suhu dari LibreHardwareMonitor; kembalikan (daftar, alasan).
+
+    v1.7: alasan menjelaskan mengapa daftar bisa kosong, supaya kotak
+    Suhu di dashboard bisa menampilkan masalah yang sebenarnya:
+      "mati"  - LibreHardwareMonitor / web servernya tidak merespons
+      "sandi" - kata sandi tidak cocok (LHM perlu dinyalakan ulang)
+      "kosong" - terbaca tapi belum ada satu pun sensor suhu
+    """
     try:
         atur = {e.get("key"): e.get("value") for e in ET.parse(LHM_CONFIG).getroot().iter("add")}
     except (OSError, ET.ParseError):
         atur = {}
     req = urllib.request.Request(
-        "http://127.0.0.1:%s/data.json" % atur.get("listenerPort", LHM_PORT))
+        "http://127.0.0.1:%s/data.json" % (atur.get("listenerPort") or LHM_PORT))
     if atur.get("authenticationEnabled") == "true":
-        # LHM 0.9.6 meng-hash ulang isi config saat dimuat, jadi "sandi"-nya
-        # adalah persis nilai yang sedang tersimpan di file config.
+        # LHM 0.9.6 menyimpan hash sandi di config dan membandingkannya
+        # dengan hash sandi yang dikirim - jadi "sandi"-nya memang persis
+        # nilai yang sedang tertulis di file config itu.
         kunci = "%s:%s" % (atur.get("authenticationUserName", ""),
                            atur.get("authenticationPassword", ""))
         req.add_header("Authorization",
@@ -743,9 +803,13 @@ def baca_suhu_lhm():
     try:
         buka = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
         with buka(req, timeout=3) as r:
-            return suhu_dari_lhm(json.loads(r.read().decode("utf-8-sig")))
+            data = json.loads(r.read().decode("utf-8-sig"))
+    except urllib.error.HTTPError as e:
+        return [], ("sandi" if e.code == 401 else "mati")
     except (OSError, ValueError):
-        return []
+        return [], "mati"
+    hasil = suhu_dari_lhm(data)
+    return (hasil, "") if hasil else ([], "kosong")
 
 
 def atur_lhm():
@@ -795,33 +859,115 @@ def unduh_lhm():
             os.remove(arsip)
 
 
-def lhm_berjalan():
-    for p in psutil.process_iter():
+def lhm_proses():
+    """Proses LibreHardwareMonitor yang sedang berjalan (atau None)."""
+    for p in psutil.process_iter(["name"]):
         try:
-            if p.name().lower() == "librehardwaremonitor.exe":
-                return True
-        except (psutil.Error, OSError):
+            if (p.info.get("name") or "").lower() == "librehardwaremonitor.exe":
+                return p
+        except Exception:
             continue
-    return False
+    return None
 
 
-def setup_suhu():
-    """Pasang (sekali) dan jalankan LibreHardwareMonitor."""
+def lhm_berjalan():
+    return lhm_proses() is not None
+
+
+def dotnet_release():
+    """Angka "Release" .NET Framework 4.x dari registry Windows, atau None.
+
+    Dipakai untuk mengetahui lebih dulu apakah LibreHardwareMonitor 0.9.6
+    (butuh .NET 4.7.2) bisa berjalan. Di Windows 10 lama yang belum pernah
+    di-update, .NET yang terpasang masih lebih tua sehingga LHM gagal
+    menyala diam-diam - inilah penyebab suhu mati yang paling umum.
+    None berarti tidak terbaca: jangan menghalangi, biarkan LHM mencoba.
+    """
+    if not IS_WINDOWS:
+        return None
+    out = ps_run("(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\NET Framework"
+                 " Setup\\NDP\\v4\\Full' -Name Release -ErrorAction SilentlyContinue)"
+                 ".Release", 4.0)
+    try:
+        return int(out.strip())
+    except (AttributeError, ValueError, TypeError):
+        return None
+
+
+def _restart_lhm(proses):
+    """Hentikan LibreHardwareMonitor yang salah atur, lalu nyalakan ulang."""
+    log("[i] Menyalakan ulang LibreHardwareMonitor dengan pengaturan yang benar...")
+    try:
+        proses.terminate()
+        proses.wait(timeout=8)
+    except Exception:
+        try:
+            proses.kill()
+            proses.wait(timeout=8)
+        except Exception:
+            log("[X] Tidak bisa menghentikannya (butuh izin administrator).")
+            log("    Tutup jendela/ikonya sendiri, lalu jalankan MULAI_CEK_PC.bat lagi.")
+            return False
+    atur_lhm()
+    try:
+        os.startfile(LHM_EXE)       # Windows akan meminta izin administrator
+        return True
+    except OSError as e:
+        log("[!] Sensor suhu tidak dijalankan: %s" % e)
+        return False
+
+
+def setup_suhu(otomatis=False):
+    """Pasang (sekali) dan jalankan LibreHardwareMonitor.
+
+    v1.7: kini memeriksa dulu .NET Framework, dan bila LibreHardwareMonitor
+    memang sudah berjalan ia tidak langsung menyerah - web servernya
+    diperiksa dan bila perlu LHM dinyalakan ulang dengan pengaturan benar.
+    Kembalikan True bila sensor suhu berpeluang terbaca.
+    """
+    global SUHU_SEBAB
+    if otomatis:
+        log("[i] Suhu masih kosong - mencoba menyalakan sensor otomatis...")
     if not IS_WINDOWS:
         log("[i] Langkah ini hanya untuk Windows.")
-        return
-    if lhm_berjalan():
-        log("[i] LibreHardwareMonitor sudah berjalan.")
-        return
+        return False
+    proses = lhm_proses()
+    if proses:
+        hasil, alasan = baca_suhu_lhm()
+        if hasil or alasan == "kosong":
+            log("[i] LibreHardwareMonitor sudah berjalan.")
+            SUHU_SEBAB = "" if hasil else alasan
+            return True
+        log("[i] LibreHardwareMonitor berjalan tapi suhu tidak terbaca (%s)." % alasan)
+        if _restart_lhm(proses):
+            SUHU_SEBAB = ""
+            return True
+        SUHU_SEBAB = alasan
+        return False
+    rel = dotnet_release()
+    if rel is not None and rel < DOTNET_MIN:
+        SUHU_SEBAB = "dotnet"
+        log("[X] Sensor suhu butuh .NET Framework 4.7.2 atau lebih baru;")
+        log("    yang terpasang di Windows ini lebih lama (Release=%s)." % rel)
+        log("    Pasang gratis dari:")
+        log("    https://dotnet.microsoft.com/download/dotnet-framework/net472")
+        log("    (pilih \"Runtime\" lalu jalankan filenya), setelah itu")
+        log("    jalankan MULAI_CEK_PC.bat lagi.")
+        return False
     if not os.path.isfile(LHM_EXE) and not unduh_lhm():
-        return
+        SUHU_SEBAB = "unduh"
+        return False
     atur_lhm()
     log("[i] Klik YES pada jendela izin Windows.")
     log("    Jika ditanya memasang PawnIO, klik OK (driver gratis pembaca suhu CPU).")
     try:
         os.startfile(LHM_EXE)       # Windows akan meminta izin administrator
+        SUHU_SEBAB = ""
+        return True
     except OSError as e:
         log("[!] Sensor suhu tidak dijalankan: %s" % e)
+        SUHU_SEBAB = "start"
+        return False
 
 
 # ==================================================================
@@ -961,6 +1107,15 @@ class Monitor(threading.Thread):
         self.hist_t = deque(maxlen=_maks_titik)
         self.hist_cpu = deque(maxlen=_maks_titik)
         self.hist_ram = deque(maxlen=_maks_titik)
+        # v1.7: grafik 24 jam - titik per menit (rata-rata sampel 5 detik)
+        _maks_menit = HISTORY24_MINUTES + 2
+        self.hist_t24 = deque(maxlen=_maks_menit)
+        self.hist_cpu24 = deque(maxlen=_maks_menit)
+        self.hist_ram24 = deque(maxlen=_maks_menit)
+        self._m_id = None          # menit (epoch // 60) yang sedang diakumulasi
+        self._m_sum_cpu = 0.0
+        self._m_sum_ram = 0.0
+        self._m_cnt = 0
         self._last_disk = 0.0
         self._last_hist = 0.0
         self._net_prev = psutil.net_io_counters()
@@ -1026,10 +1181,10 @@ class Monitor(threading.Thread):
             self._temps_note = "Sensor suhu tidak terdeteksi pada sistem ini."
             return []
         # 0) LibreHardwareMonitor versi baru: hanya lewat web server lokalnya
-        hasil = baca_suhu_lhm()
-        if hasil:
+        lhm, alasan = baca_suhu_lhm()
+        if lhm:
             self._temps_note = ""
-            return hasil
+            return lhm
         # 1) LibreHardwareMonitor lama / OpenHardwareMonitor jika sedang berjalan
         for ns in ("root/LibreHardwareMonitor", "root/OpenHardwareMonitor"):
             data = ps_json(
@@ -1058,17 +1213,56 @@ class Monitor(threading.Thread):
                 if 0 < c < 120:
                     nm = str(d.get("InstanceName") or "ThermalZone").split("\\")[-1]
                     hasil.append({"label": nm[:24], "value": round(c, 1)})
-        self._temps_note = ("Sensor suhu belum terbaca. Jalankan MULAI_CEK_PC.bat di PC, "
-                            "klik Yes pada izin Windows, dan OK jika diminta memasang PawnIO."
-                            ) if not hasil else ""
+        if hasil:
+            self._temps_note = ""
+            return hasil
+        # v1.7: pesan sesuai penyebab yang sebenarnya, bukan tebak-tebakan
+        sebab = SUHU_SEBAB or alasan
+        if sebab == "dotnet":
+            self._temps_note = ("Sensor suhu butuh .NET Framework 4.7.2 - unduh & "
+                                "pasang gratis dari dotnet.microsoft.com (cari "
+                                ".NET Framework 4.7.2, pilih Runtime), lalu "
+                                "jalankan MULAI_CEK_PC.bat lagi.")
+        elif sebab == "kosong":
+            self._temps_note = ("LibreHardwareMonitor aktif tapi belum ada sensor "
+                                "yang terbaca. Bila diminta memasang PawnIO klik "
+                                "OK lalu tunggu 1-2 menit; bila tetap kosong, "
+                                "periksa antivirus (kadang memblokir driver "
+                                "pembaca suhu) lalu jalankan MULAI_CEK_PC.bat lagi.")
+        elif sebab == "sandi":
+            self._temps_note = ("LibreHardwareMonitor aktif tapi pengaturannya tidak "
+                                "cocok - sedang diperbaiki otomatis; suhu menyusul "
+                                "beberapa menit lagi.")
+        elif alasan == "mati":
+            self._temps_note = ("Sensor suhu sedang dinyalakan - klik YES pada "
+                                "jendela izin Windows bila muncul; suhu menyusul "
+                                "1-2 menit setelah itu.")
+        else:
+            self._temps_note = ("Sensor suhu belum terbaca. Jalankan MULAI_CEK_PC.bat "
+                                "di PC, klik Yes pada izin Windows, dan OK jika "
+                                "diminta memasang PawnIO.")
         return hasil
 
     def temp_loop(self):
+        kosong = 0        # jumlah pembacaan suhu kosong berturut-turut (v1.7)
         while True:
             try:
                 self._temps = self.read_temperatures()
             except Exception:
-                pass
+                self._temps = []
+            # v1.7: suhu kosong di Windows dipulihkan sendiri: +-1 menit
+            # setelah menyala, lalu tiap +-10 menit, maksimal 3 kali per
+            # sesi (setiap percobaan bisa memunculkan jendela izin Windows
+            # - memang harus diklik YES supaya sensor boleh dibaca).
+            if IS_WINDOWS and not self._temps:
+                kosong += 1
+                if kosong in (2, 22, 42):
+                    try:
+                        setup_suhu(otomatis=True)
+                    except Exception:
+                        pass
+            else:
+                kosong = 0
             time.sleep(TEMP_INTERVAL)
 
     # ---------------------------------------------------------- disk
@@ -1196,6 +1390,7 @@ class Monitor(threading.Thread):
             self.hist_cpu.append(cpu)
             self.hist_ram.append(vm.percent)
             self._last_hist = now
+            self.catat_menit(now, cpu, vm.percent)   # v1.7: grafik 24 jam
 
     def run(self):
         threading.Thread(target=self.temp_loop, daemon=True).start()
@@ -1220,15 +1415,46 @@ class Monitor(threading.Thread):
         with self.lock:
             return dict(self.state)
 
+    def catat_menit(self, now, cpu, ram):
+        """v1.7: akumulasi titik 5-detik ke ember menit untuk grafik 24 jam."""
+        mid = int(now // HISTORY24_INTERVAL)
+        if mid != self._m_id:
+            self._tutup_menit()
+            self._m_id = mid
+            self._m_sum_cpu, self._m_sum_ram, self._m_cnt = cpu, ram, 1
+        else:
+            self._m_sum_cpu += cpu
+            self._m_sum_ram += ram
+            self._m_cnt += 1
+
+    def _tutup_menit(self):
+        """Simpan rata-rata menit yang sudah selesai ke penampung 24 jam."""
+        if self._m_id is not None and self._m_cnt:
+            self.hist_t24.append(int(self._m_id * HISTORY24_INTERVAL))
+            self.hist_cpu24.append(self._m_sum_cpu / self._m_cnt)
+            self.hist_ram24.append(self._m_sum_ram / self._m_cnt)
+
     def history(self):
         with self.lock:
             # v1.5: "now" = waktu PC saat ini, dipakai halaman web sebagai
             # patokan sumbu waktu agar grafik tetap benar walau jam HP
             # dan jam PC berbeda.
-            return {"now": int(time.time()),
-                    "t": list(self.hist_t),
-                    "cpu": [round(x, 1) for x in self.hist_cpu],
-                    "ram": [round(x, 1) for x in self.hist_ram]}
+            # v1.7: dua rentang - "t/cpu/ram" (60 mnt, titik 5 detik) dan
+            # "t24/cpu24/ram24" (24 jam, titik rata-rata per menit).
+            hasil = {"now": int(time.time()),
+                     "t": list(self.hist_t),
+                     "cpu": [round(x, 1) for x in self.hist_cpu],
+                     "ram": [round(x, 1) for x in self.hist_ram],
+                     "t24": list(self.hist_t24),
+                     "cpu24": [round(x, 1) for x in self.hist_cpu24],
+                     "ram24": [round(x, 1) for x in self.hist_ram24]}
+            # menit yang sedang berjalan ikut ditampilkan (sementara)
+            # supaya ujung kanan grafik 24 jam tetap hidup
+            if self._m_id is not None and self._m_cnt:
+                hasil["t24"].append(int(self._m_id * HISTORY24_INTERVAL))
+                hasil["cpu24"].append(round(self._m_sum_cpu / self._m_cnt, 1))
+                hasil["ram24"].append(round(self._m_sum_ram / self._m_cnt, 1))
+            return hasil
 
     def simpan_analisa(self):
         """Simpan data analisa ke file dan perbarui laporan_24jam.txt."""
@@ -1548,6 +1774,10 @@ h1{font-size:20px;font-weight:800;letter-spacing:.2px}
 .spd b{display:block;font-size:16px;font-weight:800;font-variant-numeric:tabular-nums}
 .spd span{font-size:10px;color:var(--dim);letter-spacing:.5px;text-transform:uppercase}
 #chart{width:100%;height:190px;display:block}
+.rng{display:flex;border:1px solid var(--line);border-radius:999px;overflow:hidden}
+.rng button{background:none;border:none;color:var(--dim);font-size:10.5px;
+  font-weight:700;padding:4px 11px;cursor:pointer;font-family:inherit}
+.rng button.on{background:var(--green2);color:var(--green)}
 .legend{display:flex;gap:16px;font-size:11.5px;color:var(--dim);margin-top:8px}
 .legend b{color:var(--txt);font-variant-numeric:tabular-nums}
 .legend i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:5px}
@@ -1598,7 +1828,11 @@ h1{font-size:20px;font-weight:800;letter-spacing:.2px}
 </section>
 
 <section class="card">
-  <div class="sec"><h2>Grafik 60 Menit</h2><span class="note">CPU vs RAM</span></div>
+  <div class="sec"><h2>Grafik CPU &amp; RAM</h2>
+    <span class="rng">
+      <button id="rg24" type="button" onclick="setRange('24')">24 jam</button><button id="rg60" type="button" onclick="setRange('60')">60 mnt</button>
+    </span>
+  </div>
   <canvas id="chart"></canvas>
   <div class="legend">
     <span><i style="background:var(--green)"></i>CPU <b id="lc">-</b></span>
@@ -1701,7 +1935,19 @@ function render(s){
   $('lr').textContent=Math.round(r.percent)+'%';
 }
 
-var H={t:[],cpu:[],ram:[]};
+var H={t:[],cpu:[],ram:[],t24:[],cpu24:[],ram24:[]};
+// v1.7: pilihan rentang grafik - '24' (24 jam, titik per menit) atau
+// '60' (60 menit, titik 5 detik). Pilihan terakhir diingat di HP.
+var MODE='24';
+try{if(localStorage.getItem('cekpc_rg')==='60')MODE='60'}catch(e){}
+function setRange(m){MODE=m;try{localStorage.setItem('cekpc_rg',m)}catch(e){}
+  var a=$('rg24'),b=$('rg60');
+  if(a)a.className=MODE==='24'?'on':'';
+  if(b)b.className=MODE==='60'?'on':'';
+  draw();}
+(function(){var a=$('rg24'),b=$('rg60');
+  if(a)a.className=MODE==='24'?'on':'';
+  if(b)b.className=MODE==='60'?'on':'';})();
 function j(u){return fetch(u,{cache:'no-store'}).then(function(r){
   if(!r.ok)throw 0;return r.json();});}
 function tick(){j('/api/stats').then(function(d){
@@ -1722,7 +1968,10 @@ function draw(){
     var pl=34,pr=6,pt=8,pb=18,iw=W-pl-pr,ih=Hh-pt-pb;
     // v1.5: patokan waktu memakai jam PC (dikirim server lewat /api/history),
     // bukan jam HP, supaya grafik tetap benar walau jam kedua alat berbeda.
-    var now=H.now||Math.floor(Date.now()/1000),t0=now-3540,t1=now+60;
+    // v1.7: dua rentang - 24 jam (MODE '24') atau 60 menit (MODE '60').
+    var m24=MODE==='24';
+    var now=H.now||Math.floor(Date.now()/1000);
+    var t0=now-(m24?86400:3600)+60,t1=now+60;
     function X(t){return pl+(t-t0)/(t1-t0)*iw}
     function Y(v){return pt+ih-v/100*ih}
     x.font='10px -apple-system,system-ui,sans-serif';
@@ -1732,11 +1981,19 @@ function draw(){
       x.beginPath();x.moveTo(pl,Y(v)+.5);x.lineTo(W-pr,Y(v)+.5);x.stroke();
       x.fillStyle='#8b98a9';x.textAlign='right';x.fillText(''+v,pl-7,Y(v)+3);}
     x.textAlign='center';
-    for(i=0;i<5;i++){var m=[60,45,30,15,0][i],t=now-m*60,xx=X(t);
-      x.strokeStyle='rgba(139,152,169,.07)';
-      x.beginPath();x.moveTo(xx+.5,pt);x.lineTo(xx+.5,pt+ih);x.stroke();
-      x.fillStyle='#8b98a9';x.fillText(m===0?'0m':'-'+m+'m',xx,Hh-5);}
-    var t=H.t||[],cpu=H.cpu||[],ram=H.ram||[];
+    if(m24){
+      for(i=0;i<7;i++){var jm=[24,20,16,12,8,4,0][i],tj=now-jm*3600,xj=X(tj);
+        x.strokeStyle='rgba(139,152,169,.07)';
+        x.beginPath();x.moveTo(xj+.5,pt);x.lineTo(xj+.5,pt+ih);x.stroke();
+        x.fillStyle='#8b98a9';x.fillText(jm===0?'0j':'-'+jm+'j',xj,Hh-5);}
+    }else{
+      for(i=0;i<5;i++){var m=[60,45,30,15,0][i],t=now-m*60,xx=X(t);
+        x.strokeStyle='rgba(139,152,169,.07)';
+        x.beginPath();x.moveTo(xx+.5,pt);x.lineTo(xx+.5,pt+ih);x.stroke();
+        x.fillStyle='#8b98a9';x.fillText(m===0?'0m':'-'+m+'m',xx,Hh-5);}
+    }
+    var t=m24?(H.t24||[]):(H.t||[]),cpu=m24?(H.cpu24||[]):(H.cpu||[]),
+        ram=m24?(H.ram24||[]):(H.ram||[]);
     var n=Math.min(t.length,cpu.length,ram.length);
     if(n<t.length){t=t.slice(0,n);cpu=cpu.slice(0,n);ram=ram.slice(0,n);}
     if(!n){
@@ -1757,6 +2014,9 @@ function draw(){
     line(ram,'#43b5ff');line(cpu,'#26e07f');
     if(t.length===1){x.fillStyle='#26e07f';
       x.beginPath();x.arc(X(t[0]),Y(cpu[0]),2.5,0,7);x.fill();}
+    if(m24&&t.length>1&&t[t.length-1]-t[0]<7200){
+      x.fillStyle='#8b98a9';x.textAlign='left';
+      x.fillText('mengumpulkan data 24 jam...',pl+4,pt+12);}
   }catch(e){
     // v1.5: jangan gagal diam-diam - tampilkan masalahnya di kotak grafik
     try{
@@ -1930,22 +2190,76 @@ class Handler(BaseHTTPRequestHandler):
 #  LATAR BELAKANG (tanpa jendela CMD)
 # ==================================================================
 
-def cari_instance():
-    """Proses cek_pc.py dari folder ini yang berjalan di latar belakang."""
+def adalah_cekpc(p):
+    """True bila proses p menjalankan cek_pc.py (folder mana pun).
+
+    v1.6: dipakai mengenali sisa proses Cek PC lama yang memegang port.
+    """
+    try:
+        cmd = [os.path.normcase(a) for a in p.cmdline()]
+    except (psutil.Error, OSError):
+        return False
+    return any(a == "cek_pc.py" or a.endswith(os.sep + "cek_pc.py") for a in cmd)
+
+
+def cari_instance(semua_folder=False):
+    """Proses cek_pc.py yang berjalan di latar belakang.
+
+    semua_folder=False : hanya yang menjalankan file cek_pc.py di folder
+                         ini (untuk MULAI/pembaruan - salinan Cek PC di
+                         folder lain tidak diganggu).
+    semua_folder=True  : cek_pc.py dari folder mana pun (untuk STOP dan
+                         membersihkan sisa proses lama - v1.6).
+    """
     aku = {os.getpid()} | {p.pid for p in psutil.Process().parents()}
     skrip = os.path.normcase(os.path.abspath(__file__))
     hasil = []
     for p in psutil.process_iter():
         try:
-            if p.pid not in aku and any(os.path.normcase(a) == skrip for a in p.cmdline()):
+            if p.pid in aku:
+                continue
+            if semua_folder:
+                if adalah_cekpc(p):
+                    hasil.append(p)
+            elif any(os.path.normcase(a) == skrip for a in p.cmdline()):
                 hasil.append(p)
         except (psutil.Error, OSError):
             continue
     return hasil
 
 
+def pemegang_port(port):
+    """Proses yang sedang MENDENGAR di port itu; None bila tak diketahui."""
+    try:
+        for k in psutil.net_connections(kind="inet"):
+            if (k.status == psutil.CONN_LISTEN and k.laddr
+                    and k.laddr.port == port and k.pid):
+                try:
+                    return psutil.Process(k.pid)
+                except psutil.Error:
+                    return None
+    except Exception:
+        pass
+    return None
+
+
+def hentikan_proses(p):
+    """Matikan proses beserta anak-anaknya (cloudflared ikut mati)."""
+    daftar = [p]
+    try:
+        daftar += p.children(recursive=True)
+    except psutil.Error:
+        pass
+    for q in daftar:
+        try:
+            q.kill()
+        except psutil.Error:
+            pass
+    psutil.wait_procs(daftar, timeout=5)
+
+
 def stop_background():
-    daftar = cari_instance()
+    daftar = cari_instance(semua_folder=True)   # v1.6: folder mana pun
     if not daftar:
         log("[i] Cek PC tidak sedang berjalan di latar belakang.")
         return
@@ -2014,7 +2328,10 @@ def start_background(args):
     if m:
         show_url(m.group(0), "BUKA DARI IPHONE  (bisa dari mana saja)")
     elif not args.internet:
-        show_url("http://%s:%d" % (local_ip(), args.port),
+        # v1.6: port bisa berbeda dari yang diminta (pindah otomatis);
+        # ambil port sebenarnya dari alamat_ip.txt tulisan instance baru
+        m2 = re.search(r"Satu Wi-Fi\s*:\s*http://[\d.]+:(\d+)", isi)
+        show_url("http://%s:%s" % (local_ip(), m2.group(1) if m2 else args.port),
                  "BUKA DARI IPHONE  (Wi-Fi yang sama dengan PC)")
     else:
         log("[!] Alamat internet belum tersedia. Program terus mencoba di latar")
@@ -2037,6 +2354,82 @@ def start_background(args):
 class Server(ThreadingHTTPServer):
     # Di Windows SO_REUSEADDR membiarkan dua program memakai port yang sama.
     allow_reuse_address = not IS_WINDOWS
+
+
+class ServerPaksa(Server):
+    """Server dengan SO_REUSEADDR - hanya untuk pemulihan port (v1.6).
+
+    Dipakai ikat_port SATU-SAATUNYA setelah dipastikan tidak ada yang
+    mendengarkan di port itu, supaya port yang cuma tertahan bekas
+    koneksi lama (TIME_WAIT) tetap bisa dipakai kembali.
+    """
+    allow_reuse_address = True
+
+
+def ikat_port(args):
+    """v1.6: pasang server di port; bila sibuk, pulihkan otomatis.
+
+    Dulu program langsung gagal menyala begitu portnya sibuk. Kini:
+      1. bila pemegang portnya sisa Cek PC lama, ia dihentikan dulu;
+      2. bila tidak ada yang mendengarkan di port itu (hanya bekas
+         TIME_WAIT), port tetap dipakai lewat SO_REUSEADDR;
+      3. bila benar-benar dipakai program lain, otomatis pindah ke
+         port berikutnya yang bebas (maksimal +20).
+    args.port diperbarui bila pindah, sehingga alamat yang ditulis ke
+    alamat_ip.txt dan dikirim ke Telegram tetap benar.
+    Kembalikan objek Server, atau None bila dua puluh port berturut-
+    turut semuanya sibuk.
+    """
+    def coba(reuse=False):
+        kelas = ServerPaksa if reuse else Server
+        return kelas(("0.0.0.0", args.port), Handler)
+
+    try:
+        return coba()                               # kondisi normal
+    except OSError:
+        pass
+    pemegang = pemegang_port(args.port)
+    if pemegang and adalah_cekpc(pemegang):
+        log("[i] Sisa Cek PC lama masih memegang port %d (PID %d)."
+            % (args.port, pemegang.pid))
+        log("    Dihentikan dulu supaya yang baru bisa menyala...")
+        hentikan_proses(pemegang)
+        for _ in range(10):                         # tunggu maks. 10 detik
+            time.sleep(1)
+            try:
+                return coba()
+            except OSError:
+                if pemegang_port(args.port) is None:
+                    try:
+                        return coba(reuse=True)     # tinggal bekas TIME_WAIT
+                    except OSError:
+                        pass
+        pemegang = pemegang_port(args.port)
+    if pemegang is None:
+        # tak ada yang mendengar: hampir pasti bekas TIME_WAIT - aman dipaksa
+        try:
+            return coba(reuse=True)
+        except OSError:
+            pass
+    else:
+        try:
+            log("[!] Port %d dipakai program lain: %s (PID %d)."
+                % (args.port, pemegang.name(), pemegang.pid))
+        except psutil.Error:
+            log("[!] Port %d dipakai program lain." % args.port)
+    port_minta = args.port
+    for args.port in range(port_minta + 1, port_minta + 21):
+        try:
+            httpd = coba()
+        except OSError:
+            continue
+        log("[i] Otomatis pindah ke port %d - tidak perlu diutak-atik lagi." % args.port)
+        return httpd
+    args.port = port_minta
+    log("[X] Port %d sampai %d semuanya sibuk." % (port_minta, port_minta + 20))
+    log("    Hentikan program lain yang memakai port itu, atau nyalakan")
+    log("    dengan port pilihan sendiri, contoh:  python cek_pc.py --port 9000")
+    return None
 
 
 def main():
@@ -2082,7 +2475,7 @@ def main():
     if args.stop:
         return stop_background()
     if args.setup_suhu:
-        return setup_suhu()
+        return 0 if setup_suhu() else 1
     if args.telegram_dengar:
         return telegram_dengar(args.telegram_dengar.strip())
     token, chat = gabung_telegram(args)
@@ -2098,25 +2491,32 @@ def main():
         return start_background(args)
     if args.pin:
         PIN = args.pin.strip()
-    PORT = args.port
     LATAR = bool(args.latar)
 
-    httpd = None
-    for _ in range(45 if args.menunggu_restart else 1):
-        try:
-            httpd = Server(("0.0.0.0", args.port), Handler)
-            break
-        except OSError:
-            if not args.menunggu_restart:
-                log("[X] Port %d sepertinya sedang dipakai program lain." % args.port)
-                log("    Coba port lain, contoh:  python cek_pc.py --port 8080")
-                sys.exit(1)
-            time.sleep(1)          # instance lama sedang mati; tunggu portnya lepas
+    # v1.6: port sibuk tidak lagi membuat program gagal menyala -
+    # sisa Cek PC lama dihentikan, dan bila perlu pindah port otomatis.
+    port_minta = args.port
+    if args.menunggu_restart:
+        httpd = None
+        for _ in range(45):        # instance lama sedang mati; tunggu portnya lepas
+            try:
+                httpd = Server(("0.0.0.0", args.port), Handler)
+                break
+            except OSError:
+                time.sleep(1)
+        if httpd is None:
+            log("[!] Port %d belum lepas juga - memulihkan..." % args.port)
+            httpd = ikat_port(args)
+    else:
+        httpd = ikat_port(args)
     if httpd is None:
-        log("[X] Port %d tetap sibuk. Jalankan MULAI_CEK_PC.bat lagi." % args.port)
-        sys.exit(1)
+        sys.exit(1)                # penjelasannya sudah ditulis ikat_port
+    PORT = args.port               # bisa berbeda dari port_minta (pindah otomatis)
+    if args.port != port_minta:
+        log("[i] Dashboard memakai port %d. Alamat terbaru selalu ada di" % args.port)
+        log("    alamat_ip.txt dan dikirim ke Telegram.")
 
-    simpan_args()
+    simpan_args(args.port)
     MONITOR = Monitor()
     MONITOR.start()
     for _ in range(80):
