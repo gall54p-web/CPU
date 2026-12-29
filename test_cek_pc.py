@@ -6,6 +6,7 @@ import os
 import tempfile
 import threading
 import time
+import urllib.request
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -186,6 +187,84 @@ def tes_v1_3():
     print("Cek fitur v1.3 (analisa 24 jam) lulus.")
 
 
+def tes_v1_5():
+    # ---- perbaikan grafik: penampung riwayat CPU/RAM tidak lagi bermasalah ----
+    with tempfile.TemporaryDirectory() as tmp:
+        alamat_lama = {}
+        for nama in ("ANALISA_FILE", "LAPORAN_FILE", "ADDR_FILE", "QR_FILE"):
+            alamat_lama[nama] = getattr(cek_pc, nama)
+            setattr(cek_pc, nama, os.path.join(tmp, nama + ".txt"))
+        try:
+            m = cek_pc.Monitor()
+            # dulu hist_cpu/hist_ram maxlen-nya 0 (bug: grafik tak pernah jalan)
+            assert m.hist_t.maxlen == m.hist_cpu.maxlen == m.hist_ram.maxlen > 0, \
+                (m.hist_t.maxlen, m.hist_cpu.maxlen, m.hist_ram.maxlen)
+            m._tick()
+            assert len(m.hist_t) == len(m.hist_cpu) == len(m.hist_ram) == 1
+            h = m.history()
+            assert h["now"] > 0, h
+            assert len(h["t"]) == len(h["cpu"]) == len(h["ram"]) == 1, h
+        finally:
+            for nama, nilai in alamat_lama.items():
+                setattr(cek_pc, nama, nilai)
+
+    # ---- config_github.txt: dibaca dan dibuatkan contoh bila belum ada ----
+    with tempfile.TemporaryDirectory() as tmp:
+        berkas = os.path.join(tmp, "config_github.txt")
+        with open(berkas, "w", encoding="utf-8") as f:
+            f.write("# contoh\n\nTOKEN = ghp_abc123 \nlain=x\n")
+        cek_pc.GITHUB_FILE = berkas
+        assert cek_pc.baca_config_github() == {"token": "ghp_abc123"}
+        cek_pc.GITHUB_FILE = os.path.join(tmp, "baru.txt")
+        assert cek_pc.baca_config_github() == {}
+        assert os.path.isfile(cek_pc.GITHUB_FILE)
+        with open(cek_pc.GITHUB_FILE, encoding="utf-8") as f:
+            assert "token=" in f.read()
+        cek_pc.GITHUB_FILE = os.path.join(
+            os.path.dirname(os.path.abspath(cek_pc.__file__)), "config_github.txt")
+
+    # ---- urutan sumber pembaruan: repo utama (Qw) dulu, lalu cadangan (CPU) ----
+    urls = cek_pc.url_file("version.txt")
+    assert urls[0].endswith("/gall54p-web/Qw/main/version.txt"), urls
+    assert any("/gall54p-web/CPU/" in u for u in urls[1:]), urls
+    assert all(u.endswith("/version.txt") for u in urls), urls
+
+    # ---- token hanya terkirim ke github, tidak ke layanan lain ----
+    class Tangkap:
+        def __init__(self):
+            self.headers = None
+
+        def open(self, req, timeout=None):
+            self.headers = dict(req.headers)
+
+            class R:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def read(self):
+                    return b"1.5"
+
+            return R()
+
+    tangkap = Tangkap()
+    asli_opener = urllib.request.build_opener
+    token_lama = cek_pc.GH["token"]
+    try:
+        cek_pc.GH["token"] = "ghp_rahasia"
+        urllib.request.build_opener = lambda *a, **k: tangkap
+        cek_pc.ambil_teks("https://raw.githubusercontent.com/gall54p-web/Qw/main/version.txt")
+        assert tangkap.headers.get("Authorization") == "Bearer ghp_rahasia", tangkap.headers
+        cek_pc.ambil_teks("https://cdn.jsdelivr.net/gh/gall54p-web/CPU@main/version.txt")
+        assert "Authorization" not in tangkap.headers, tangkap.headers
+    finally:
+        cek_pc.GH["token"] = token_lama
+        urllib.request.build_opener = asli_opener
+    print("Cek fitur v1.5 (grafik + repo privat) lulus.")
+
+
 def main():
     assert cek_pc.suhu_dari_lhm(DATA) == HARAPAN, cek_pc.suhu_dari_lhm(DATA)
 
@@ -246,6 +325,7 @@ def main():
     tes_v1_2()
     tes_v1_3()
     tes_v1_4()
+    tes_v1_5()
     print("Semua cek lulus.")
 
 

@@ -1,5 +1,5 @@
 ======================================================================
-  PANDUAN - CEK KONDISI PC DARI IPHONE  (versi 1.4)
+  PANDUAN - CEK KONDISI PC DARI IPHONE  (versi 1.5)
 ======================================================================
 
 APA INI?
@@ -9,6 +9,30 @@ suhu, jaringan, dan aplikasi paling berat) pada sebuah halaman
 web. Halaman itu bisa dibuka lewat Safari di iPhone, baik saat
 iPhone berada di Wi-Fi yang sama dengan PC, maupun dari mana
 saja lewat internet (mode tunnel).
+
+BARU DI VERSI 1.5
+-----------------
+1. GRAFIK CPU/RAM AKHIRNYA JALAN
+   Grafik "60 menit terakhir" ternyata tidak pernah menggambar
+   sejak versi pertama: data CPU & RAM yang sudah dikumpulkan
+   selalu terbuang karena penampung riwayatnya salah tulis
+   ukuran (nol). Sudah diperbaiki - sekarang garis CPU dan RAM
+   tampil normal, mulai beberapa detik setelah program
+   dinyalakan.
+
+2. GRAFIK TAHAN BEDA JAM
+   Sumbu waktu grafik kini memakai jam PC (bukan jam HP), jadi
+   tampilannya tetap benar walau jam HP dan jam PC berbeda.
+   Kalau ada masalah menggambar, pesannya langsung tampil di
+   kotak grafik - tidak gagal diam-diam lagi.
+
+3. REPO PEMBARUAN BARU (PRIVAT)
+   Sumber pembaruan utama pindah ke repo privat
+   github.com/gall54p-web/Qw, dengan repo cadangan publik
+   github.com/gall54p-web/CPU. Repo privat butuh token sekali
+   isi di config_github.txt - caranya di bagian REPO PRIVAT di
+   bawah. Perintah baru untuk memeriksa hubungan & token:
+       python cek_pc.py --cek-github
 
 BARU DI VERSI 1.4
 -----------------
@@ -158,14 +182,20 @@ dalam cek_pc.py agar aman saat file itu diperbarui lewat repo
 publik.
 
 
-PEMBARUAN OTOMATIS DARI GITHUB (v1.2)
--------------------------------------
-Program mengecek repo berikut saat dinyalakan dan setiap 6 jam:
+PEMBARUAN OTOMATIS DARI GITHUB (v1.2, diperbarui v1.5)
+-------------------------------------------------------
+Program mengecek dua repo berikut saat dinyalakan dan setiap 6
+jam (repo utama dulu, lalu cadangan):
 
-    github.com/gall54p-web/CPU
+    Utama    : github.com/gall54p-web/Qw      (privat)
+    Cadangan : github.com/gall54p-web/CPU     (publik)
 
 Cara kerjanya:
   - Nomor versi terbaru ada di file version.txt di repo.
+  - Repo utama yang privat hanya terbaca bila token GitHub sudah
+    diisi di config_github.txt (lihat bagian REPO PRIVAT di
+    bawah). Tanpa token, program otomatis memakai repo cadangan,
+    jadi pembaruan tetap jalan.
   - Bila versi di repo lebih tinggi dari yang terpasang, program
     otomatis: (1) mengunduh cek_pc.py terbaru, (2) memeriksa
     keabsahan filenya, (3) menyimpan cadangan sebagai
@@ -176,12 +206,48 @@ Cara kerjanya:
 
 Periksa dan pasang pembaruan sekarang tanpa menunggu jadwal:
     python cek_pc.py --update
+Periksa hubungan ke repo & kebenaran token:
+    python cek_pc.py --cek-github
 Bila program sedang berjalan di latar belakang, ia otomatis
 dinyalakan ulang dengan versi baru.
 
-Bagi pengembang: untuk menerbitkan versi baru, cukup perbarui
-cek_pc.py dan version.txt di repo. Semua PC yang memakai program
-ini akan memperbarui dirinya sendiri dalam 6 jam berikutnya.
+Bagi pengembang: untuk menerbitkan versi baru, perbarui cek_pc.py
+dan version.txt di repo utama (dan repo cadangan bila dipakai).
+Semua PC yang memakai program ini akan memperbarui dirinya sendiri
+dalam 6 jam berikutnya.
+
+
+REPO PRIVAT & TOKEN GITHUB (v1.5)
+---------------------------------
+Repo utama pembaruan (gall54p-web/Qw) bersifat privat supaya
+kode program tidak bisa dilihat orang lain. Konsekuensinya, PC
+Anda butuh "token" (kunci baca khusus) untuk membacanya. Cukup
+diatur SEKALI:
+
+  1. Di PC, buka config_github.txt di folder program (bila belum
+     ada, jalankan program dulu sebentar lalu hentikan - file
+     contohnya dibuat otomatis).
+  2. Di browser, masuk GitHub -> klik foto profil -> Settings ->
+     paling bawah Developer settings -> Personal access tokens ->
+     Fine-grained tokens -> Generate new token.
+  3. Isi namanya bebas (misal: cekpc-baca). Pada:
+       Repository access : Only select repositories ->
+                           gall54p-web/Qw
+       Permissions       : Contents -> Read-only
+     (Jangan beri izin lain; token ini hanya bisa MEMBACA repo
+     itu saja, tidak bisa mengubah apa pun.)
+  4. Klik Generate token, salin token yang muncul (berawalan
+     ghp_ atau github_pat_).
+  5. Tempel di baris  token=  dalam config_github.txt, simpan.
+  6. Tes:
+         python cek_pc.py --cek-github
+     Bila muncul "Terbaca dari repo utama", selesai.
+
+Catatan:
+  - Token disimpan hanya di PC Anda, tidak pernah ikut terunggah
+    ke repo, dan hanya dikirim ke github.com.
+  - Tanpa token pun program tetap berjalan penuh; hanya sumber
+    pembaruanannya yang memakai repo cadangan publik.
 
 
 ANALISA 24 JAM (v1.3)
@@ -292,6 +358,15 @@ MASALAH UMUM
     Di MULAI_CEK_PC.bat tambahkan  --port 8080  pada baris yang sama
     dengan --background.
 
+[X] Grafik kosong / tidak menggambar (masalah versi lama)
+    Ini bug lama yang sudah diperbaiki di v1.5. Pastikan program
+    yang berjalan sudah v1.5 atau lebih baru; jalankan
+        python cek_pc.py --update
+    lalu STOP_CEK_PC.bat dan MULAI_CEK_PC.bat lagi. Grafik mulai
+    terisi beberapa detik setelah program menyala; garis penuh
+    terbentuk dalam 60 menit. Kalau kotak grafik menulis "Grafik
+    error: ...", catat isi pesan itu dan laporkan ke pengembang.
+
 [X] Alamat internet terus berubah
     Itu sifat tunnel gratis. Ingin alamat tetap? Perlu akun
     Cloudflare gratis + konfigurasi "named tunnel" (lanjutan,
@@ -336,4 +411,5 @@ UNTUK PENGECEKAN (boleh diabaikan)
 ----------------------------------
     python test_cek_pc.py
 Memeriksa bagian pembacaan suhu, file alamat, pengaturan
-Telegram, dan pembandingan versi.
+Telegram, analisa 24 jam, perbaikan grafik, urutan repo
+pembaruan, dan pembandingan versi.
