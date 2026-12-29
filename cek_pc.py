@@ -18,7 +18,26 @@ CARA PAKAI
   Hentikan yang di latar belakang: python cek_pc.py --stop
   Pasang sensor suhu (Windows)   : python cek_pc.py --setup-suhu
   Periksa pembaruan dari GitHub  : python cek_pc.py --update
+  Periksa hubungan ke repo       : python cek_pc.py --cek-github
   Tes kirim pesan Telegram       : python cek_pc.py --telegram-test
+
+BARU DI VERSI 1.5
+-----------------
+  - GRAFIK CPU/RAM DIPERBAIKI. Grafik 60 menit ternyata tidak pernah
+    menggambar sama sekali sejak versi pertama: data CPU & RAM yang
+    sudah dikumpulkan selalu terbuang karena penampung riwayatnya
+    salah tulis ukuran (nol). Sekarang data tersimpan dan grafik
+    menggambar garis CPU & RAM seperti mestinya.
+  - Grafik kini memakai waktu PC sebagai patokan sumbu waktu, jadi
+    tetap benar walaupun jam HP dan jam PC berbeda; dan bila terjadi
+    kesalahan menggambar, pesannya tampil di kotak grafik (tidak
+    gagal diam-diam lagi).
+  - Sumber pembaruan pindah ke repo privat gall54p-web/Qw dengan repo
+    cadangan publik gall54p-web/CPU. Repo privat butuh token sekali
+    isi di config_github.txt (caranya di PANDUAN.txt); tanpa token,
+    pembaruan tetap jalan lewat repo cadangan.
+  - Perintah baru:  python cek_pc.py --cek-github  untuk memeriksa
+    hubungan ke repo pembaruan dan kebenaran token.
 
 BARU DI VERSI 1.4
 -----------------
@@ -68,6 +87,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
@@ -83,7 +103,7 @@ except ImportError:
     print("    python -m pip install psutil")
     sys.exit(1)
 
-__version__ = "1.4"
+__version__ = "1.5"
 IS_WINDOWS = platform.system() == "Windows"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TUNNEL_URL_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
@@ -103,9 +123,15 @@ LOG_FILE = os.path.join(BASE_DIR, "cek_pc.log")
 TELEGRAM_FILE = os.path.join(BASE_DIR, "config_telegram.txt")
 TELEGRAM_API = "https://api.telegram.org/bot%s/%s"
 
-# Pembaruan otomatis dari GitHub (repo tempat versi terbaru disimpan)
+# v1.5: token akses repo privat (opsional), pengaturan di config_github.txt
+GITHUB_FILE = os.path.join(BASE_DIR, "config_github.txt")
+
+# Pembaruan otomatis dari GitHub (repo tempat versi terbaru disimpan).
+# v1.5: repo utama Qw bersifat PRIVAT - butuh token di config_github.txt
+# agar bisa dibaca; bila tidak terbaca, program memakai repo cadangan CPU.
 REPO_OWNER = "gall54p-web"
-REPO_NAME = "CPU"
+REPO_NAME = "Qw"
+REPO_CADANGAN = "CPU"
 REPO_BRANCH = "main"
 UPDATE_INTERVAL = 6 * 3600.0      # cek pembaruan tiap 6 jam
 UPDATE_DELAY = 20.0               # jeda sebelum cek pertama setelah mulai
@@ -140,6 +166,9 @@ LATAR = False        # True bila ini instance server yang berjalan di latar bela
 # Keadaan notifikasi Telegram (diisi saat program mulai)
 TG = {"token": "", "chat": "", "on": False, "siap": False,
       "last_key": None, "last_time": 0.0, "err_time": 0.0}
+
+# v1.5: token GitHub untuk membaca repo privat (diisi saat program mulai)
+GH = {"token": ""}
 
 
 def log(msg):
@@ -253,6 +282,51 @@ def gabung_telegram(args=None):
     token = (getattr(args, "telegram_token", None) or "").strip() or cfg.get("token", "")
     chat = (getattr(args, "telegram_chat_id", None) or "").strip() or cfg.get("chat_id", "")
     return token, chat
+
+
+TEMPLATE_GITHUB = """\
+# CekPC - pengaturan pembaruan dari repo GitHub privat
+# ----------------------------------------------------
+# Repo utama program (gall54p-web/Qw) bersifat privat. Supaya
+# pembaruan otomatis bisa membacanya, isi token di bawah ini.
+#
+# Cara membuat token (gratis, sekali saja):
+#   1. Masuk GitHub -> klik foto profil -> Settings
+#   2. Paling bawah: Developer settings -> Personal access tokens
+#      -> Fine-grained tokens -> Generate new token
+#   3. Repository access : Only select repositories -> gall54p-web/Qw
+#      Permissions       : Contents -> Read-only
+#   4. Salin token (berawalan ghp_) ke baris di bawah, lalu simpan.
+#
+# Token hanya dikirim ke github.com, tidak ke pihak lain, dan tidak
+# pernah ikut terunggah ke repo. Bila dikosongkan, pembaruan otomatis
+# memakai repo cadangan publik gall54p-web/CPU.
+token=
+"""
+
+
+def baca_config_github():
+    """Baca config_github.txt; buatkan contoh bila belum ada (v1.5)."""
+    if not os.path.isfile(GITHUB_FILE):
+        try:
+            with open(GITHUB_FILE, "w", encoding="utf-8") as f:
+                f.write(TEMPLATE_GITHUB)
+        except OSError:
+            pass
+        return {}
+    hasil = {}
+    try:
+        with open(GITHUB_FILE, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                kunci, _, nilai = line.partition("=")
+                if kunci.strip().lower() == "token":
+                    hasil["token"] = nilai.strip()
+    except OSError:
+        return {}
+    return hasil
 
 
 def kirim_telegram(teks):
@@ -371,28 +445,66 @@ def telegram_dengar(token):
 # ==================================================================
 
 def url_file(nama):
-    """Alamat file di repo; dua sumber agar tetap jalan bila salah satu terblokir."""
-    return [
+    """Alamat file: repo utama (privat) dulu, lalu repo cadangan (publik)."""
+    alamat = [
         "https://raw.githubusercontent.com/%s/%s/%s/%s"
         % (REPO_OWNER, REPO_NAME, REPO_BRANCH, nama),
-        "https://cdn.jsdelivr.net/gh/%s/%s@%s/%s"
-        % (REPO_OWNER, REPO_NAME, REPO_BRANCH, nama),
     ]
+    if REPO_CADANGAN:
+        alamat += [
+            "https://raw.githubusercontent.com/%s/%s/%s/%s"
+            % (REPO_OWNER, REPO_CADANGAN, REPO_BRANCH, nama),
+            "https://cdn.jsdelivr.net/gh/%s/%s@%s/%s"
+            % (REPO_OWNER, REPO_CADANGAN, REPO_BRANCH, nama),
+        ]
+    return alamat
 
 
 def ambil_teks(url, timeout=15.0):
-    req = urllib.request.Request(url, headers={"User-Agent": "CekPC/" + __version__})
+    headers = {"User-Agent": "CekPC/" + __version__}
+    # v1.5: token hanya untuk github.com - tidak dikirim ke layanan lain
+    if GH["token"] and "githubusercontent.com" in url:
+        headers["Authorization"] = "Bearer " + GH["token"]
+    req = urllib.request.Request(url, headers=headers)
     buka = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
     with buka(req, timeout=timeout) as r:
         return r.read().decode("utf-8")
 
 
+# alamat terakhir yang berhasil dibaca (dipakai --cek-github sebagai info)
+_sumber_terakhir = None
+_hint_privat_sudah = False
+
+
+def _hint_repo_privat():
+    """Ingatkan sekali bahwa repo utama privat dan belum ada token (v1.5)."""
+    global _hint_privat_sudah
+    if _hint_privat_sudah:
+        return
+    _hint_privat_sudah = True
+    log("[i] Repo utama github.com/%s/%s tidak terbaca (privat, token belum diisi)."
+        % (REPO_OWNER, REPO_NAME))
+    log("    Isi token di config_github.txt agar pembaruan diambil dari repo")
+    log("    privat itu - langkahnya ada di PANDUAN.txt bagian REPO PRIVAT.")
+    log("    Sementara ini pembaruan memakai repo cadangan github.com/%s/%s."
+        % (REPO_OWNER, REPO_CADANGAN))
+
+
 def ambil_dari_repo(nama, timeout=15.0):
+    """Baca file dari repo utama; bila gagal, dari repo cadangan."""
+    global _sumber_terakhir
     for url in url_file(nama):
         try:
-            return ambil_teks(url, timeout)
+            isi = ambil_teks(url, timeout)
+        except urllib.error.HTTPError as e:
+            if (e.code in (401, 403, 404) and not GH["token"]
+                    and ("/%s/%s/" % (REPO_OWNER, REPO_NAME)) in url):
+                _hint_repo_privat()     # kemungkinan besar privat tanpa token
+            continue
         except Exception:
             continue
+        _sumber_terakhir = url
+        return isi
     return None
 
 
@@ -420,6 +532,8 @@ def terapkan_pembaruan(v_baru):
     if not kode:
         log("[X] Gagal mengunduh cek_pc.py dari GitHub.")
         return False
+    if _sumber_terakhir:
+        log("[i] Sumber unduhan: " + _sumber_terakhir)
     try:
         compile(kode, "cek_pc.py", "exec")       # pastikan file tidak rusak
     except SyntaxError as e:
@@ -524,9 +638,40 @@ def update_loop():
         time.sleep(UPDATE_INTERVAL)
 
 
+def cek_github():
+    """python cek_pc.py --cek-github : periksa hubungan ke repo pembaruan (v1.5)."""
+    log("[i] Memeriksa hubungan ke GitHub...")
+    log("[i] Repo utama    : github.com/%s/%s (%s)"
+        % (REPO_OWNER, REPO_NAME,
+           "token terpasang" if GH["token"] else "TANPA token"))
+    log("[i] Repo cadangan : github.com/%s/%s (publik)"
+        % (REPO_OWNER, REPO_CADANGAN))
+    isi = ambil_dari_repo("version.txt")
+    if not isi:
+        log("[X] Belum ada repo yang terbaca. Periksa koneksi internet PC.")
+        log("    Bila repo utama privat, isi token di config_github.txt")
+        log("    (langkahnya di PANDUAN.txt bagian REPO PRIVAT).")
+        return 1
+    v = isi.strip() or "?"
+    utama = bool(_sumber_terakhir
+                 and ("/%s/%s/" % (REPO_OWNER, REPO_NAME)) in _sumber_terakhir)
+    log("[ok] Terbaca dari repo %s: versi terbaru v%s (di PC ini v%s)."
+        % ("utama" if utama else "cadangan", v, __version__))
+    if not utama and not GH["token"]:
+        log("[i] Repo utama tidak terbaca karena privat dan token belum diisi.")
+        log("    Agar pembaruan diambil dari repo privat, isi token di")
+        log("    config_github.txt lalu jalankan lagi perintah ini.")
+    if versi_tuple(v) > versi_tuple(__version__):
+        log("[i] Ada versi baru. Pasang sekarang:  python cek_pc.py --update")
+    else:
+        log("[ok] Program sudah versi terbaru.")
+    return 0
+
+
 def jalankan_update_manual():
     """python cek_pc.py --update : periksa dan pasang pembaruan sekarang."""
-    log("[i] Memeriksa pembaruan dari github.com/%s/%s ..." % (REPO_OWNER, REPO_NAME))
+    log("[i] Memeriksa pembaruan dari github.com/%s/%s (utama) ..."
+        % (REPO_OWNER, REPO_NAME))
     v = cek_versi_baru()
     if not v:
         log("[ok] Program sudah versi terbaru (v%s)." % __version__)
@@ -808,9 +953,14 @@ class Monitor(threading.Thread):
         self.cpu_name = ""
         self.ip = local_ip()
         self._addr_key = None
-        self.hist_t = deque(maxlen=int(HISTORY_SECONDS / HISTORY_INTERVAL) + 2)
-        self.hist_cpu = deque(maxlen=len(self.hist_t))
-        self.hist_ram = deque(maxlen=len(self.hist_t))
+        # v1.5: ukuran penampung riwayat. Dulu hist_cpu/hist_ram memakai
+        # len(self.hist_t) yang saat itu masih 0, sehingga maxlen-nya 0 dan
+        # SEMUA data CPU/RAM terbuang - itulah sebabnya grafik tidak pernah
+        # menggambar. Sekarang ketiganya memakai ukuran yang sama dan benar.
+        _maks_titik = int(HISTORY_SECONDS / HISTORY_INTERVAL) + 2
+        self.hist_t = deque(maxlen=_maks_titik)
+        self.hist_cpu = deque(maxlen=_maks_titik)
+        self.hist_ram = deque(maxlen=_maks_titik)
         self._last_disk = 0.0
         self._last_hist = 0.0
         self._net_prev = psutil.net_io_counters()
@@ -1072,7 +1222,11 @@ class Monitor(threading.Thread):
 
     def history(self):
         with self.lock:
-            return {"t": list(self.hist_t),
+            # v1.5: "now" = waktu PC saat ini, dipakai halaman web sebagai
+            # patokan sumbu waktu agar grafik tetap benar walau jam HP
+            # dan jam PC berbeda.
+            return {"now": int(time.time()),
+                    "t": list(self.hist_t),
                     "cpu": [round(x, 1) for x in self.hist_cpu],
                     "ram": [round(x, 1) for x in self.hist_ram]}
 
@@ -1556,47 +1710,64 @@ function tick(){j('/api/stats').then(function(d){
 function tickH(){j('/api/history').then(function(d){H=d;draw();}).catch(function(){});}
 
 function draw(){
-  var c=$('chart'),dpr=window.devicePixelRatio||1;
-  var W=c.clientWidth,Hh=c.clientHeight||190;
-  if(!W)return;
-  c.width=Math.round(W*dpr);c.height=Math.round(Hh*dpr);
-  var x=c.getContext('2d');
-  x.setTransform(dpr,0,0,dpr,0,0);
-  x.clearRect(0,0,W,Hh);
-  var pl=34,pr=6,pt=8,pb=18,iw=W-pl-pr,ih=Hh-pt-pb;
-  var now=Math.floor(Date.now()/1000),t0=now-3540,t1=now+60;
-  function X(t){return pl+(t-t0)/(t1-t0)*iw}
-  function Y(v){return pt+ih-v/100*ih}
-  x.font='10px -apple-system,system-ui,sans-serif';
-  var v,i;
-  for(i=0;i<5;i++){v=[0,25,50,75,100][i];
-    x.strokeStyle='rgba(139,152,169,.16)';
-    x.beginPath();x.moveTo(pl,Y(v)+.5);x.lineTo(W-pr,Y(v)+.5);x.stroke();
-    x.fillStyle='#8b98a9';x.textAlign='right';x.fillText(''+v,pl-7,Y(v)+3);}
-  x.textAlign='center';
-  for(i=0;i<5;i++){var m=[60,45,30,15,0][i],t=now-m*60,xx=X(t);
-    x.strokeStyle='rgba(139,152,169,.07)';
-    x.beginPath();x.moveTo(xx+.5,pt);x.lineTo(xx+.5,pt+ih);x.stroke();
-    x.fillStyle='#8b98a9';x.fillText(m===0?'0m':'-'+m+'m',xx,Hh-5);}
-  var t=H.t,cpu=H.cpu,ram=H.ram;
-  if(!t||!t.length){
-    x.fillStyle='#8b98a9';x.textAlign='center';
-    x.fillText('Mengumpulkan data, mohon tunggu...',W/2,pt+ih/2);return;}
-  function path(arr){x.beginPath();
-    for(var k=0;k<arr.length;k++){var px=X(t[k]),py=Y(Math.max(0,Math.min(100,arr[k])));
-      if(k)x.lineTo(px,py);else x.moveTo(px,py);}}
-  function fill(arr,col){if(arr.length<2)return;path(arr);
-    x.lineTo(X(t[t.length-1]),pt+ih);x.lineTo(X(t[0]),pt+ih);x.closePath();
-    var g=x.createLinearGradient(0,pt,0,pt+ih);
-    g.addColorStop(0,col+'44');g.addColorStop(1,col+'00');
-    x.fillStyle=g;x.fill();}
-  function line(arr,col){if(!arr.length)return;path(arr);
-    x.strokeStyle=col;x.lineWidth=2;x.lineJoin='round';x.lineCap='round';
-    x.stroke();x.lineWidth=1;}
-  fill(ram,'#43b5ff');fill(cpu,'#26e07f');
-  line(ram,'#43b5ff');line(cpu,'#26e07f');
-  if(t.length===1){x.fillStyle='#26e07f';
-    x.beginPath();x.arc(X(t[0]),Y(cpu[0]),2.5,0,7);x.fill();}
+  var c=$('chart');
+  try{
+    var dpr=window.devicePixelRatio||1;
+    var W=c.clientWidth,Hh=c.clientHeight||190;
+    if(!W)return;
+    c.width=Math.round(W*dpr);c.height=Math.round(Hh*dpr);
+    var x=c.getContext('2d');
+    x.setTransform(dpr,0,0,dpr,0,0);
+    x.clearRect(0,0,W,Hh);
+    var pl=34,pr=6,pt=8,pb=18,iw=W-pl-pr,ih=Hh-pt-pb;
+    // v1.5: patokan waktu memakai jam PC (dikirim server lewat /api/history),
+    // bukan jam HP, supaya grafik tetap benar walau jam kedua alat berbeda.
+    var now=H.now||Math.floor(Date.now()/1000),t0=now-3540,t1=now+60;
+    function X(t){return pl+(t-t0)/(t1-t0)*iw}
+    function Y(v){return pt+ih-v/100*ih}
+    x.font='10px -apple-system,system-ui,sans-serif';
+    var v,i;
+    for(i=0;i<5;i++){v=[0,25,50,75,100][i];
+      x.strokeStyle='rgba(139,152,169,.16)';
+      x.beginPath();x.moveTo(pl,Y(v)+.5);x.lineTo(W-pr,Y(v)+.5);x.stroke();
+      x.fillStyle='#8b98a9';x.textAlign='right';x.fillText(''+v,pl-7,Y(v)+3);}
+    x.textAlign='center';
+    for(i=0;i<5;i++){var m=[60,45,30,15,0][i],t=now-m*60,xx=X(t);
+      x.strokeStyle='rgba(139,152,169,.07)';
+      x.beginPath();x.moveTo(xx+.5,pt);x.lineTo(xx+.5,pt+ih);x.stroke();
+      x.fillStyle='#8b98a9';x.fillText(m===0?'0m':'-'+m+'m',xx,Hh-5);}
+    var t=H.t||[],cpu=H.cpu||[],ram=H.ram||[];
+    var n=Math.min(t.length,cpu.length,ram.length);
+    if(n<t.length){t=t.slice(0,n);cpu=cpu.slice(0,n);ram=ram.slice(0,n);}
+    if(!n){
+      x.fillStyle='#8b98a9';x.textAlign='center';
+      x.fillText('Mengumpulkan data, mohon tunggu...',W/2,pt+ih/2);return;}
+    function path(arr){x.beginPath();
+      for(var k=0;k<arr.length;k++){var px=X(t[k]),py=Y(Math.max(0,Math.min(100,arr[k])));
+        if(k)x.lineTo(px,py);else x.moveTo(px,py);}}
+    function fill(arr,col){if(arr.length<2)return;path(arr);
+      x.lineTo(X(t[t.length-1]),pt+ih);x.lineTo(X(t[0]),pt+ih);x.closePath();
+      var g=x.createLinearGradient(0,pt,0,pt+ih);
+      g.addColorStop(0,col+'44');g.addColorStop(1,col+'00');
+      x.fillStyle=g;x.fill();}
+    function line(arr,col){if(!arr.length)return;path(arr);
+      x.strokeStyle=col;x.lineWidth=2;x.lineJoin='round';x.lineCap='round';
+      x.stroke();x.lineWidth=1;}
+    fill(ram,'#43b5ff');fill(cpu,'#26e07f');
+    line(ram,'#43b5ff');line(cpu,'#26e07f');
+    if(t.length===1){x.fillStyle='#26e07f';
+      x.beginPath();x.arc(X(t[0]),Y(cpu[0]),2.5,0,7);x.fill();}
+  }catch(e){
+    // v1.5: jangan gagal diam-diam - tampilkan masalahnya di kotak grafik
+    try{
+      var x2=c.getContext('2d');
+      x2.setTransform(1,0,0,1,0,0);
+      x2.clearRect(0,0,c.width,c.height);
+      x2.fillStyle='#ff8f8f';x2.font='12px system-ui,sans-serif';
+      x2.textAlign='left';
+      x2.fillText('Grafik error: '+(e&&e.message?e.message:e),8,20);
+    }catch(_){}
+  }
 }
 function fmtGB(b){b=b||0;
   return b>=1073741824?(b/1073741824).toFixed(1)+' GB':(b/1048576).toFixed(0)+' MB';}
@@ -1894,6 +2065,8 @@ def main():
                     help="pasang & jalankan LibreHardwareMonitor untuk sensor suhu")
     ap.add_argument("--update", action="store_true",
                     help="periksa & pasang versi terbaru dari GitHub sekarang")
+    ap.add_argument("--cek-github", action="store_true",
+                    help="periksa hubungan ke repo pembaruan & token, lalu keluar")
     ap.add_argument("--telegram-token", metavar="TOKEN",
                     help="token bot Telegram (menimpa config_telegram.txt)")
     ap.add_argument("--telegram-chat-id", metavar="ID",
@@ -1902,9 +2075,10 @@ def main():
                     help="kirim pesan percobaan ke Telegram lalu keluar")
     ap.add_argument("--telegram-dengar", metavar="TOKEN",
                     help="tunggu pesan masuk ke bot untuk mengetahui chat_id Anda")
-    ap.add_argument("--latar", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("----latar", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--menunggu-restart", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
+    GH["token"] = baca_config_github().get("token", "")     # v1.5
     if args.stop:
         return stop_background()
     if args.setup_suhu:
@@ -1916,6 +2090,8 @@ def main():
     TG["on"] = bool(token and chat)
     if args.telegram_test:
         return telegram_test()
+    if args.cek_github:
+        return cek_github()
     if args.update:
         return jalankan_update_manual()
     if args.background:
@@ -1964,7 +2140,11 @@ def main():
         log("  PIN aktif  : %s" % PIN)
     if TG["on"]:
         log("  Telegram   : aktif (chat %s)" % TG["chat"])
-    log("  Pembaruan  : otomatis dari github.com/%s/%s" % (REPO_OWNER, REPO_NAME))
+    log("  Pembaruan  : github.com/%s/%s (utama) + %s (cadangan)"
+        % (REPO_OWNER, REPO_NAME, REPO_CADANGAN))
+    if not GH["token"]:
+        log("               repo utama privat: token belum diisi di")
+        log("               config_github.txt (caranya: PANDUAN.txt)")
     log("  Analisa    : beban per aplikasi, 24 jam terakhir")
     log("=" * 60)
 
